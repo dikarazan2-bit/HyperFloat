@@ -26,6 +26,7 @@ class LmoFreeformRedirectReceiver : BroadcastReceiver() {
         val pkg = intent.getStringExtra("packageName")?.trim().orEmpty()
         if (pkg.isBlank() || pkg == context.packageName) return
         val act = intent.getStringExtra("activityName")?.trim()?.takeIf { it.isNotEmpty() }
+        val taskId = intent.getIntExtra("taskId", -1)
 
         // Deduplicate if both Launcher3 and LMOFreeform hooks fire for the same tap
         val now = SystemClock.uptimeMillis()
@@ -38,7 +39,7 @@ class LmoFreeformRedirectReceiver : BroadcastReceiver() {
             context.packageManager.getApplicationLabel(ai).toString()
         }.getOrDefault(pkg.substringAfterLast('.'))
 
-        HyperOverlayService.launchApp(context, pkg, act, label)
+        HyperOverlayService.launchApp(context, pkg, act, label, taskId)
     }
 
     companion object {

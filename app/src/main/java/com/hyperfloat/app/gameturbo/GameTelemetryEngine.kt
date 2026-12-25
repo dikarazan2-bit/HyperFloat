@@ -184,13 +184,7 @@ class GameTelemetryEngine(
     private fun readKernelFpsOrFallback(): Int {
         val svc = PrivilegedBridge.getDisplayService()
         if (svc != null) {
-            val cmd = "for p in " +
-                "/sys/class/drm/sde-crtc-0/measured_fps " +
-                "/sys/class/graphics/fb0/measured_fps " +
-                "/sys/devices/virtual/graphics/fb0/measured_fps " +
-                "/sys/class/drm/card0-DSI-1/measured_fps; do " +
-                "if [ -r \"\$p\" ]; then cat \"\$p\"; break; fi; done"
-            val out = runCatching { svc.runShellCommand(cmd) }.getOrDefault("")
+            val out = runCatching { svc.runShellCommand("__READ_FPS__") }.getOrDefault("")
             val num = Regex("([0-9]+(?:\\.[0-9]+)?)").find(out)?.groupValues?.getOrNull(1)?.toFloatOrNull()
             if (num != null && num in 1f..165f) {
                 return num.roundToInt()

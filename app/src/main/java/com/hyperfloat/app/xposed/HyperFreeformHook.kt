@@ -63,8 +63,9 @@ class HyperFreeformHook : IXposedHookLoadPackage {
 
                         val pkg = intent.getStringExtra("packageName") ?: return
                         val act = intent.getStringExtra("activityName")
-                        XposedBridge.log("$TAG: Intercepted StartFreeformReceiver -> $pkg/$act")
-                        dispatchToHyperFloat(ctx, pkg, act)
+                        val taskId = intent.getIntExtra("taskId", -1)
+                        XposedBridge.log("$TAG: Intercepted StartFreeformReceiver -> $pkg/$act (taskId=$taskId)")
+                        dispatchToHyperFloat(ctx, pkg, act, taskId)
                         // Cancel stock LMOFreeform completely!
                         param.result = null
                     }
@@ -91,9 +92,10 @@ class HyperFreeformHook : IXposedHookLoadPackage {
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val pkg = param.args[0] as? String ?: return
                         val act = param.args[1] as? String
+                        val taskId = (param.args[3] as? Int) ?: -1
                         val ctx = AndroidAppHelper.currentApplication() ?: return
-                        XposedBridge.log("$TAG: Intercepted LMOFreeformServiceManager.createWindow -> $pkg/$act")
-                        dispatchToHyperFloat(ctx, pkg, act)
+                        XposedBridge.log("$TAG: Intercepted LMOFreeformServiceManager.createWindow -> $pkg/$act (taskId=$taskId)")
+                        dispatchToHyperFloat(ctx, pkg, act, taskId)
                         param.result = null
                     }
                 }
@@ -118,7 +120,7 @@ class HyperFreeformHook : IXposedHookLoadPackage {
                         val pkg = pi.creatorPackage ?: return
                         val ctx = AndroidAppHelper.currentApplication() ?: return
                         XposedBridge.log("$TAG: Intercepted LMOFreeformServiceManager.createWindow(PendingIntent) -> $pkg")
-                        dispatchToHyperFloat(ctx, pkg, null)
+                        dispatchToHyperFloat(ctx, pkg, null, -1)
                         param.result = null
                     }
                 }
@@ -135,10 +137,11 @@ class HyperFreeformHook : IXposedHookLoadPackage {
                 if (intent.action != LMO_START_ACTION) return
                 val pkg = intent.getStringExtra("packageName") ?: return
                 val act = intent.getStringExtra("activityName")
+                val taskId = intent.getIntExtra("taskId", -1)
                 val ctx = (param.thisObject as? Context) ?: AndroidAppHelper.currentApplication() ?: return
 
-                XposedBridge.log("$TAG: Intercepted ${lpparam.packageName} START_FREEFORM -> $pkg/$act")
-                dispatchToHyperFloat(ctx, pkg, act)
+                XposedBridge.log("$TAG: Intercepted ${lpparam.packageName} START_FREEFORM -> $pkg/$act (taskId=$taskId)")
+                dispatchToHyperFloat(ctx, pkg, act, taskId)
                 // Prevent sending broadcast to stock com.libremobileos.freeform
                 param.result = null
             }
@@ -152,13 +155,14 @@ class HyperFreeformHook : IXposedHookLoadPackage {
         }
     }
 
-    private fun dispatchToHyperFloat(context: Context, packageName: String, activityName: String?) {
+    private fun dispatchToHyperFloat(context: Context, packageName: String, activityName: String?, taskId: Int) {
         if (packageName == HYPERFLOAT_PKG) return
         runCatching {
             val redirect = Intent(ACTION_EXTERNAL_LAUNCH).apply {
                 setPackage(HYPERFLOAT_PKG)
                 putExtra("packageName", packageName)
                 if (!activityName.isNullOrBlank()) putExtra("activityName", activityName)
+                if (taskId > 0) putExtra("taskId", taskId)
                 addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES or Intent.FLAG_RECEIVER_FOREGROUND)
             }
             context.sendBroadcast(redirect)

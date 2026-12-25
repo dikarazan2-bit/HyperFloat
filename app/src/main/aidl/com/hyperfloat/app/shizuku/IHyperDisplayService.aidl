@@ -9,6 +9,7 @@ interface IHyperDisplayService {
     void resizeVirtualDisplay(int displayId, int width, int height, int dpi);
     void releaseVirtualDisplay(int displayId);
     boolean launchAppOnDisplay(String packageName, String activityName, int displayId);
+    boolean launchOrMoveTaskToDisplay(String packageName, String activityName, int taskId, int displayId);
     boolean moveAppToDefaultDisplay(String packageName, String activityName);
     void injectMotionEvent(int displayId, in MotionEvent event);
     void injectKeyEvent(int displayId, int keyCode);

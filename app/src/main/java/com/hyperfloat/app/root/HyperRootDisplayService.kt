@@ -7,8 +7,10 @@ import com.topjohnwu.superuser.ipc.RootService
 
 /**
  * Runs as UID 0 (Root) via libsu RootService (works with Magisk, KernelSU, SukiSU/BjiiSu, APatch).
- * Exposes the exact same IHyperDisplayService AIDL interface as Shizuku — with zero need for
- * Wireless Debugging or Shizuku daemon restarts!
+ *
+ * CRITICAL: Passes null context to HyperDisplayUserService so it resolves ActivityThread.getSystemContext()
+ * ("android" package) instead of "com.hyperfloat.app" — avoiding Android 14–16's
+ * SecurityException("Package com.hyperfloat.app does not belong to 0") inside DisplayManagerService!
  */
 class HyperRootDisplayService : RootService() {
 
@@ -16,7 +18,7 @@ class HyperRootDisplayService : RootService() {
 
     override fun onBind(intent: Intent): IBinder {
         val impl = binderImpl ?: HyperDisplayUserService(
-            context = applicationContext,
+            context = null,
             exitProcessOnDestroy = false
         ).also { binderImpl = it }
         return impl

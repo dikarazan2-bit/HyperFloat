@@ -187,7 +187,7 @@ class GameSessionController(
                         exitGameSession(showSummary = false)
                     }
                 }
-                delay(1400L)
+                delay(2000L)
             }
         }
     }

@@ -134,8 +134,9 @@ class HyperOverlayService : Service() {
                 val pkg = intent.getStringExtra(EXTRA_PACKAGE)
                 val act = intent.getStringExtra(EXTRA_ACTIVITY)
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: pkg.orEmpty()
+                val taskId = intent.getIntExtra(EXTRA_TASK_ID, -1)
                 if (!pkg.isNullOrBlank() && Settings.canDrawOverlays(this)) {
-                    hyperWindowManager.launch(LaunchTarget.InstalledApp(pkg, act, label))
+                    hyperWindowManager.launch(LaunchTarget.InstalledApp(pkg, act, label, taskId))
                 }
             }
             ACTION_LAUNCH_APPLET -> {
@@ -255,6 +256,7 @@ class HyperOverlayService : Service() {
         const val EXTRA_PACKAGE = "extra_package"
         const val EXTRA_ACTIVITY = "extra_activity"
         const val EXTRA_LABEL = "extra_label"
+        const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_APPLET_TYPE = "extra_applet_type"
 
         @Volatile
@@ -269,14 +271,27 @@ class HyperOverlayService : Service() {
         private val _activeGame = MutableStateFlow<ActiveGameSession?>(null)
         val activeGame: StateFlow<ActiveGameSession?> = _activeGame.asStateFlow()
 
+        private fun safeDispatch(context: Context, intent: Intent) {
+            if (_isRunning.value) {
+                runCatching { context.startService(intent) }
+                    .onFailure { runCatching { context.startForegroundService(intent) } }
+            } else {
+                runCatching { context.startForegroundService(intent) }
+                    .onFailure {
+                        // Fallback when Android 14-16 blocks background FGS start from cold BroadcastReceiver
+                        runCatching { context.startService(intent) }
+                    }
+            }
+        }
+
         fun startService(context: Context) {
             val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_START)
-            context.startForegroundService(intent)
+            safeDispatch(context, intent)
         }
 
         fun stopService(context: Context) {
             val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun launchApplet(context: Context, applet: AppletType) {
@@ -284,22 +299,23 @@ class HyperOverlayService : Service() {
                 action = ACTION_LAUNCH_APPLET
                 putExtra(EXTRA_APPLET_TYPE, applet.name)
             }
-            context.startForegroundService(intent)
+            safeDispatch(context, intent)
         }
 
-        fun launchApp(context: Context, packageName: String, activityName: String?, label: String) {
+        fun launchApp(context: Context, packageName: String, activityName: String?, label: String, taskId: Int = -1) {
             val intent = Intent(context, HyperOverlayService::class.java).apply {
                 action = ACTION_LAUNCH_APP
                 putExtra(EXTRA_PACKAGE, packageName)
                 putExtra(EXTRA_ACTIVITY, activityName)
                 putExtra(EXTRA_LABEL, label)
+                putExtra(EXTRA_TASK_ID, taskId)
             }
-            context.startForegroundService(intent)
+            safeDispatch(context, intent)
         }
 
         fun openGameTurboPanel(context: Context) {
             val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_OPEN_GAME_TURBO)
-            context.startForegroundService(intent)
+            safeDispatch(context, intent)
         }
 
         fun closeAllWindows(context: Context) {

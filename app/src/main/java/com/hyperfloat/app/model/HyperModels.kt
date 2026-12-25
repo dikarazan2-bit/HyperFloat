@@ -48,7 +48,8 @@ sealed class LaunchTarget {
     data class InstalledApp(
         val packageName: String,
         val activityName: String?,
-        override val displayName: String
+        override val displayName: String,
+        val taskId: Int = -1
     ) : LaunchTarget() {
         override val id: String get() = "app:$packageName"
     }

@@ -67,7 +67,13 @@ class VirtualDisplayAppHost(
     override val supportsBackKey: Boolean get() = virtualDisplayId >= 0
 
     init {
-        if (PrivilegedBridge.isReady()) {
+        root.setBackgroundColor(if (darkTheme) Color.parseColor("#14161D") else Color.parseColor("#F4F6FA"))
+        val state = PrivilegedBridge.state.value
+        val bindingInProgress = state.rootStatus == com.hyperfloat.app.root.RootStatus.CHECKING ||
+            state.rootStatus == com.hyperfloat.app.root.RootStatus.BINDING ||
+            state.shizukuStatus == com.hyperfloat.app.shizuku.ShizukuStatus.BINDING
+
+        if (PrivilegedBridge.isReady() || bindingInProgress) {
             setupVirtualDisplayTexture()
         } else {
             setupFallbackFreeformCard()
@@ -90,7 +96,7 @@ class VirtualDisplayAppHost(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            isOpaque = true
+            isOpaque = false
             isClickable = true
             isFocusable = false
         }
@@ -107,7 +113,15 @@ class VirtualDisplayAppHost(
                 renderSurface = surface
 
                 ipcExecutor.execute {
-                    val service = PrivilegedBridge.getDisplayService()
+                    // Wait briefly if RootService / Shizuku is still finishing its cold bind
+                    var service = PrivilegedBridge.getDisplayService()
+                    var tries = 0
+                    while (service == null && tries < 25) {
+                        runCatching { Thread.sleep(100L) }
+                        service = PrivilegedBridge.getDisplayService()
+                        tries++
+                    }
+
                     if (service != null) {
                         val id = runCatching {
                             service.createVirtualDisplay(
@@ -122,14 +136,20 @@ class VirtualDisplayAppHost(
                         if (id >= 0) {
                             virtualDisplayId = id
                             runCatching {
-                                service.launchAppOnDisplay(target.packageName, target.activityName, id)
+                                service.launchOrMoveTaskToDisplay(
+                                    target.packageName,
+                                    target.activityName,
+                                    target.taskId,
+                                    id
+                                )
                             }
-                        } else {
-                            root.post {
-                                root.removeAllViews()
-                                setupFallbackFreeformCard()
-                            }
+                            return@execute
                         }
+                    }
+
+                    root.post {
+                        root.removeAllViews()
+                        setupFallbackFreeformCard()
                     }
                 }
             }
