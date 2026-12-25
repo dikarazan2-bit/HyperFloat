@@ -1,0 +1,241 @@
+package com.hyperfloat.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import com.hyperfloat.app.MainActivity
+import com.hyperfloat.app.R
+import com.hyperfloat.app.model.AppletType
+import com.hyperfloat.app.model.HyperPrefsStore
+import com.hyperfloat.app.model.LaunchTarget
+import com.hyperfloat.app.overlay.ActiveWindowSummary
+import com.hyperfloat.app.overlay.HyperSmartSidebar
+import com.hyperfloat.app.overlay.HyperWindowManager
+import com.hyperfloat.app.shizuku.ShizukuBridge
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Persistent foreground service hosting the HyperOS Smart Sidebar and up to 2
+ * live HyperOS Floating Windows across all Android screens.
+ */
+class HyperOverlayService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var prefsStore: HyperPrefsStore
+    private lateinit var windowManager: WindowManager
+    private lateinit var hyperWindowManager: HyperWindowManager
+    private lateinit var smartSidebar: HyperSmartSidebar
+
+    override fun onCreate() {
+        super.onCreate()
+        ShizukuBridge.init()
+
+        prefsStore = HyperPrefsStore(this)
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        hyperWindowManager = HyperWindowManager(this, windowManager, prefsStore.current)
+        smartSidebar = HyperSmartSidebar(
+            context = this,
+            windowManager = windowManager,
+            prefs = prefsStore.current,
+            onLaunchTarget = { target -> hyperWindowManager.launch(target) },
+            onPersistYFraction = { frac ->
+                prefsStore.update { it.copy(sidebarYFraction = frac) }
+            }
+        )
+
+        startForegroundCompat()
+        if (Settings.canDrawOverlays(this)) {
+            smartSidebar.showHandle()
+        }
+
+        scope.launch {
+            prefsStore.state.collect { prefs ->
+                hyperWindowManager.updatePrefs(prefs)
+                if (Settings.canDrawOverlays(this@HyperOverlayService)) {
+                    smartSidebar.updatePrefs(prefs)
+                }
+            }
+        }
+
+        scope.launch {
+            hyperWindowManager.activeWindows.collect { list ->
+                _activeWindows.value = list
+            }
+        }
+
+        activeInstance = this
+        _isRunning.value = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_LAUNCH_APP -> {
+                val pkg = intent.getStringExtra(EXTRA_PACKAGE)
+                val act = intent.getStringExtra(EXTRA_ACTIVITY)
+                val label = intent.getStringExtra(EXTRA_LABEL) ?: pkg.orEmpty()
+                if (!pkg.isNullOrBlank() && Settings.canDrawOverlays(this)) {
+                    hyperWindowManager.launch(LaunchTarget.InstalledApp(pkg, act, label))
+                }
+            }
+            ACTION_LAUNCH_APPLET -> {
+                val typeName = intent.getStringExtra(EXTRA_APPLET_TYPE)
+                val applet = runCatching { AppletType.valueOf(typeName ?: "") }.getOrNull()
+                if (applet != null && Settings.canDrawOverlays(this)) {
+                    hyperWindowManager.launch(LaunchTarget.BuiltInApplet(applet))
+                }
+            }
+            ACTION_CLOSE_ALL -> {
+                hyperWindowManager.closeAll()
+            }
+            ACTION_REFRESH_PREFS -> {
+                val latest = HyperPrefsStore(this).current
+                hyperWindowManager.updatePrefs(latest)
+                if (Settings.canDrawOverlays(this)) {
+                    smartSidebar.updatePrefs(latest)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        _isRunning.value = false
+        _activeWindows.value = emptyList()
+        if (activeInstance === this) activeInstance = null
+        smartSidebar.hideAll()
+        hyperWindowManager.closeAll()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startForegroundCompat() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, HyperOverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_hyperfloat)
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(getString(R.string.notif_text))
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(0, "Matikan", stopIntent)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "hyperfloat_overlay_channel"
+        private const val NOTIF_ID = 2001
+
+        const val ACTION_START = "com.hyperfloat.action.START"
+        const val ACTION_STOP = "com.hyperfloat.action.STOP"
+        const val ACTION_LAUNCH_APP = "com.hyperfloat.action.LAUNCH_APP"
+        const val ACTION_LAUNCH_APPLET = "com.hyperfloat.action.LAUNCH_APPLET"
+        const val ACTION_CLOSE_ALL = "com.hyperfloat.action.CLOSE_ALL"
+        const val ACTION_REFRESH_PREFS = "com.hyperfloat.action.REFRESH_PREFS"
+
+        const val EXTRA_PACKAGE = "extra_package"
+        const val EXTRA_ACTIVITY = "extra_activity"
+        const val EXTRA_LABEL = "extra_label"
+        const val EXTRA_APPLET_TYPE = "extra_applet_type"
+
+        @Volatile
+        private var activeInstance: HyperOverlayService? = null
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _activeWindows = MutableStateFlow<List<ActiveWindowSummary>>(emptyList())
+        val activeWindows: StateFlow<List<ActiveWindowSummary>> = _activeWindows.asStateFlow()
+
+        fun startService(context: Context) {
+            val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_START)
+            context.startForegroundService(intent)
+        }
+
+        fun stopService(context: Context) {
+            val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_STOP)
+            context.startService(intent)
+        }
+
+        fun launchApplet(context: Context, applet: AppletType) {
+            val intent = Intent(context, HyperOverlayService::class.java).apply {
+                action = ACTION_LAUNCH_APPLET
+                putExtra(EXTRA_APPLET_TYPE, applet.name)
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun launchApp(context: Context, packageName: String, activityName: String?, label: String) {
+            val intent = Intent(context, HyperOverlayService::class.java).apply {
+                action = ACTION_LAUNCH_APP
+                putExtra(EXTRA_PACKAGE, packageName)
+                putExtra(EXTRA_ACTIVITY, activityName)
+                putExtra(EXTRA_LABEL, label)
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun closeAllWindows(context: Context) {
+            if (!_isRunning.value) return
+            val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_CLOSE_ALL)
+            context.startService(intent)
+        }
+
+        fun notifyPrefsChanged(context: Context) {
+            if (!_isRunning.value) return
+            val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_REFRESH_PREFS)
+            context.startService(intent)
+        }
+    }
+}

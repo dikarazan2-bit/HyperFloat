@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HyperFloat</string>
+    <string name="accessibility_service_label">HyperFloat Split &amp; Navigation Helper</string>
+    <string name="accessibility_service_description">Membantu fitur Split Screen (layar terpisah) dan tombol Back pada HyperOS Floating Window.</string>
+    <string name="notif_channel_name">HyperFloat Service</string>
+    <string name="notif_title">HyperOS Floating Window Aktif</string>
+    <string name="notif_text">Geser Smart Sidebar di tepi layar untuk membuka jendela mengambang.</string>
+</resources>
