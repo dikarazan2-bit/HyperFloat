@@ -12,8 +12,8 @@ android {
         applicationId = "com.hyperfloat.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "2.2.4-hyperos"
+        versionCode = 8
+        versionName = "2.2.5-hyperos"
 
         vectorDrawables {
             useSupportLibrary = true

@@ -43,8 +43,10 @@ appops set "$PKG" WRITE_SETTINGS allow >/dev/null 2>&1
 appops set "$PKG" GET_USAGE_STATS allow >/dev/null 2>&1
 appops set "$PKG" RUN_IN_BACKGROUND allow >/dev/null 2>&1
 appops set "$PKG" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+appops set "$PKG" START_FOREGROUND allow >/dev/null 2>&1
 
-# Battery optimization (Doze) exemption
+# Battery optimization (Doze) & App Standby exemption
+am set-standby-bucket "$PKG" active >/dev/null 2>&1
 dumpsys deviceidle whitelist +"$PKG" >/dev/null 2>&1
 
 # Notification Listener (Danmaku) & Do Not Disturb access

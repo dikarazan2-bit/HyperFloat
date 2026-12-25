@@ -23,6 +23,12 @@ class HyperNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         isConnected = true
+        if (com.hyperfloat.app.service.HyperOverlayService.isServiceWanted(this) &&
+            !com.hyperfloat.app.service.HyperOverlayService.isRunning.value &&
+            android.provider.Settings.canDrawOverlays(this)
+        ) {
+            com.hyperfloat.app.service.HyperOverlayService.startService(this)
+        }
     }
 
     override fun onListenerDisconnected() {

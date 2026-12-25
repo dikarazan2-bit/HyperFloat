@@ -665,7 +665,9 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
             appops set "${"$"}PKG" GET_USAGE_STATS allow 2>/dev/null || true
             appops set "${"$"}PKG" RUN_IN_BACKGROUND allow 2>/dev/null || true
             appops set "${"$"}PKG" RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
+            appops set "${"$"}PKG" START_FOREGROUND allow 2>/dev/null || true
 
+            am set-standby-bucket "${"$"}PKG" active 2>/dev/null || true
             dumpsys deviceidle whitelist +"${"$"}PKG" 2>/dev/null || true
             cmd notification allow_listener "${"$"}NLS_SVC" 2>/dev/null || true
             cmd notification allow_dnd "${"$"}PKG" 2>/dev/null || true

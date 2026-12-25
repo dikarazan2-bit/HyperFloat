@@ -16,6 +16,12 @@ class HyperAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        if (HyperOverlayService.isServiceWanted(this) &&
+            !HyperOverlayService.isRunning.value &&
+            android.provider.Settings.canDrawOverlays(this)
+        ) {
+            HyperOverlayService.startService(this)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit

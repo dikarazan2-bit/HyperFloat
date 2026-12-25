@@ -128,13 +128,23 @@ class HyperOverlayService : Service() {
         _isRunning.value = true
     }
 
+    private var explicitlyStopped = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                explicitlyStopped = true
+                setServiceWanted(this, false)
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_START, null -> {
+                explicitlyStopped = false
+                setServiceWanted(this, true)
+            }
             ACTION_LAUNCH_APP -> {
+                explicitlyStopped = false
+                setServiceWanted(this, true)
                 val pkg = intent.getStringExtra(EXTRA_PACKAGE)
                 val act = intent.getStringExtra(EXTRA_ACTIVITY)
                 val label = intent.getStringExtra(EXTRA_LABEL) ?: pkg.orEmpty()
@@ -147,6 +157,8 @@ class HyperOverlayService : Service() {
                 }
             }
             ACTION_LAUNCH_APPLET -> {
+                explicitlyStopped = false
+                setServiceWanted(this, true)
                 val typeName = intent.getStringExtra(EXTRA_APPLET_TYPE)
                 val applet = runCatching { AppletType.valueOf(typeName ?: "") }.getOrNull()
                 if (applet != null && Settings.canDrawOverlays(this)) {
@@ -176,6 +188,14 @@ class HyperOverlayService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // If user swiped HyperFloat in Recents or tapped "Clear all", revive automatically!
+        if (!explicitlyStopped && isServiceWanted(this)) {
+            scheduleRevive(this, delayMs = 700L)
+        }
+    }
+
     override fun onDestroy() {
         _isRunning.value = false
         _activeWindows.value = emptyList()
@@ -187,6 +207,9 @@ class HyperOverlayService : Service() {
         smartSidebar.hideAll()
         hyperWindowManager.closeAll()
         scope.cancel()
+        if (!explicitlyStopped && isServiceWanted(this)) {
+            scheduleRevive(this, delayMs = 1000L)
+        }
         super.onDestroy()
     }
 
@@ -299,11 +322,13 @@ class HyperOverlayService : Service() {
         }
 
         fun startService(context: Context) {
+            setServiceWanted(context, true)
             val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_START)
             safeDispatch(context, intent)
         }
 
         fun stopService(context: Context) {
+            setServiceWanted(context, false)
             val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_STOP)
             runCatching { context.startService(intent) }
         }
@@ -351,6 +376,43 @@ class HyperOverlayService : Service() {
             if (!_isRunning.value) return
             val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_REFRESH_PREFS)
             context.startService(intent)
+        }
+
+        private const val KEEP_ALIVE_PREFS = "hyperfloat_keepalive"
+        private const val KEY_SERVICE_WANTED = "service_wanted"
+
+        fun isServiceWanted(context: Context): Boolean {
+            return context.applicationContext
+                .getSharedPreferences(KEEP_ALIVE_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SERVICE_WANTED, true)
+        }
+
+        fun setServiceWanted(context: Context, wanted: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(KEEP_ALIVE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SERVICE_WANTED, wanted)
+                .apply()
+        }
+
+        fun scheduleRevive(context: Context, delayMs: Long = 800L) {
+            val appCtx = context.applicationContext
+            val reviveIntent = Intent(appCtx, HyperKeepAliveReceiver::class.java).apply {
+                action = HyperKeepAliveReceiver.ACTION_REVIVE_SERVICE
+            }
+            val pi = PendingIntent.getBroadcast(
+                appCtx,
+                7701,
+                reviveIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
+            val triggerAt = android.os.SystemClock.elapsedRealtime() + delayMs
+            runCatching {
+                am?.setAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }.onFailure {
+                runCatching { appCtx.sendBroadcast(reviveIntent) }
+            }
         }
     }
 }
