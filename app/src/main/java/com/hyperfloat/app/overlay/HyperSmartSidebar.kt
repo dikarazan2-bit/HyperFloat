@@ -314,7 +314,7 @@ class HyperSmartSidebar(
         panelParams.y = ((screenHeight() * prefs.sidebarYFraction).toInt() - context.dpInt(120f))
             .coerceIn(context.dpInt(56f), (screenHeight() - maxPanelH - context.dpInt(48f)).coerceAtLeast(context.dpInt(56f)))
         panelParams.height = maxPanelH
-        applyBlurBehind(panelParams, prefs.blurEnabled, context.dpInt(28f))
+        applyWindowSurfaceBlur(panelParams, prefs.blurEnabled, context.dpInt(28f))
 
         // Slide-in spring feel
         container.translationX = if (isRight) context.dp(72f) else -context.dp(72f)

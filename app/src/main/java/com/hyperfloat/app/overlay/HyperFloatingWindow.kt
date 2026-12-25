@@ -15,8 +15,10 @@ import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.hyperfloat.app.model.AppletType
 import com.hyperfloat.app.model.HyperPrefs
 import com.hyperfloat.app.model.LaunchTarget
 import com.hyperfloat.app.model.MiniCorner
@@ -25,19 +27,14 @@ import com.hyperfloat.app.physics.HyperHaptics
 import com.hyperfloat.app.physics.WindowBoundsSpring
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Authentic Xiaomi HyperOS 2.0 Floating Window overlay controller.
  *
- * Implements:
- * - Top 3-dot capsule handle (tap -> action capsule menu, drag -> move / corner snap to mini)
- * - Bottom pill handle (drag down -> fullscreen with ghost preview, drag up -> close window)
- * - Bottom-left & bottom-right curved corner resize arcs (aspect-flexible + shrink-to-mini)
- * - Mini Window mode (tap -> restore, double-tap -> fullscreen, flick -> velocity spring to 4 corners,
- *   drag off side edge -> tucked side dock tab, drag to bottom trash -> close)
- * - Smart focusable toggling so typing works in inputs without stealing focus when idle.
+ * - Frameless crystal-clear Mini Window (full-resolution GPU-scaled miniature screen, zero text clutter)
+ * - Authentic Xiaomi HyperOS Floating Icon side-edge dock (real app icon in a frosted curved edge tab)
+ * - Zero-delay 120Hz corner resizing (freezes VirtualDisplay relayout until finger release)
+ * - Never applies FLAG_BLUR_BEHIND so the home screen / game behind stays 100% sharp!
  */
 @SuppressLint("ClickableViewAccessibility")
 class HyperFloatingWindow(
@@ -62,6 +59,8 @@ class HyperFloatingWindow(
     interface WindowContentHost {
         val view: View
         val supportsBackKey: Boolean get() = false
+        val needsSoftKeyboardFocus: Boolean get() = true
+        fun onResizeStarted() {}
         fun onResized(widthPx: Int, heightPx: Int) {}
         fun onModeChanged(mode: WindowMode) {}
         fun onBackPressed() {}
@@ -79,17 +78,14 @@ class HyperFloatingWindow(
     private var menuVisible = false
     private var isWindowFocusable = false
 
-    // Screen dimensions
     private fun screenWidth(): Int = context.resources.displayMetrics.widthPixels
     private fun screenHeight(): Int = context.resources.displayMetrics.heightPixels
 
-    // Saved floating dimensions so restoring from Mini Window returns to exact prior size/position
     private var savedFloatX = 0
     private var savedFloatY = 0
     private var savedFloatW = 0
     private var savedFloatH = 0
 
-    // WindowManager LayoutParams
     private val layoutParams = WindowManager.LayoutParams(
         0,
         0,
@@ -102,18 +98,20 @@ class HyperFloatingWindow(
         gravity = Gravity.TOP or Gravity.START
     }
 
-    // Root container clipped to smooth HyperOS squircle/rounded corner radius
+    // Root container clipped cleanly to HyperOS squircle radius (or edge-dock curve)
     private val rootContainer: FrameLayout = FrameLayout(context).apply {
         clipToOutline = true
         elevation = context.dp(22f)
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                val r = when (mode) {
-                    WindowMode.MINI -> context.dp(18f)
-                    WindowMode.DOCKED_LEFT, WindowMode.DOCKED_RIGHT -> context.dp(22f)
-                    WindowMode.FLOATING -> context.dp(prefs.cornerRadiusDp)
+                when (mode) {
+                    WindowMode.MINI -> outline.setRoundRect(0, 0, view.width, view.height, context.dp(20f))
+                    WindowMode.DOCKED_LEFT, WindowMode.DOCKED_RIGHT -> {
+                        // Edge dock drawable itself provides exact asymmetric edge rounding
+                        outline.setRect(0, 0, view.width, view.height)
+                    }
+                    WindowMode.FLOATING -> outline.setRoundRect(0, 0, view.width, view.height, context.dp(prefs.cornerRadiusDp))
                 }
-                outline.setRoundRect(0, 0, view.width, view.height, r)
             }
         }
     }
@@ -123,57 +121,46 @@ class HyperFloatingWindow(
         isFocusable = false
     }
 
-    // Main vertical layout: Top Bar + Content + Bottom Gesture Zone
     private val chromeColumn = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
     }
 
-    // Top bar with centered 3-dot capsule
+    // Compact HyperOS 2.0 Top Bar
     private val topBar = FrameLayout(context)
     private val threeDotHandle = HyperThreeDotHandleView(context)
     private val titleHint = TextView(context).apply {
         text = target.displayName
         textSize = 11f
-        alpha = 0f // fades in subtly during drag
+        alpha = 0f
         setSingleLine(true)
     }
 
-    // Content slot
     private val contentSlot = FrameLayout(context)
 
-    // Bottom handle zone
+    // Slim Bottom Handle Zone
     private val bottomBar = FrameLayout(context)
     private val bottomPill = View(context)
 
-    // Corner resize arcs + invisible grab hit-targets
+    // Curved Corner Resize Arcs + hit targets
     private val cornerArcsView = HyperCornerArcsView(context)
     private val bottomLeftGrabber = View(context)
     private val bottomRightGrabber = View(context)
 
-    // Action capsule popup (anchored below top bar)
     private var actionCapsuleMenu: HyperActionCapsuleMenu? = null
 
-    // Mini window touch interceptor overlay (captures tap, double-tap, drag, flick)
+    // Clean, frameless Mini Window touch shield (no text badge clutter!)
     private val miniTouchShield = FrameLayout(context).apply {
         visibility = View.GONE
     }
-    private val miniCornerBadge = TextView(context).apply {
-        text = target.displayName.take(12)
-        textSize = 10f
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        setPadding(context.dpInt(8f), context.dpInt(2f), context.dpInt(8f), context.dpInt(2f))
-        background = createGlassDrawable(Color.argb(165, 18, 20, 26), 0, 0, context.dp(10f))
-    }
 
-    // Docked edge tab view (shown when mini window is tucked into side edge)
-    private val dockedEdgeView = FrameLayout(context).apply {
+    // Authentic Xiaomi HyperOS Side-Edge Floating Icon (real app icon in curved frosted edge tab!)
+    private val dockedEdgeView = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
         visibility = View.GONE
     }
-    private val dockedLabel = TextView(context).apply {
-        text = target.displayName.take(2).uppercase()
+    private val dockedChevron = TextView(context).apply {
         textSize = 13f
-        setTextColor(Color.WHITE)
         gravity = Gravity.CENTER
         paint.isFakeBoldText = true
     }
@@ -182,8 +169,8 @@ class HyperFloatingWindow(
         onBoundsUpdate = { x, y, w, h ->
             layoutParams.x = x
             layoutParams.y = y
-            layoutParams.width = w.coerceAtLeast(context.dpInt(36f))
-            layoutParams.height = h.coerceAtLeast(context.dpInt(48f))
+            layoutParams.width = w.coerceAtLeast(context.dpInt(44f))
+            layoutParams.height = h.coerceAtLeast(context.dpInt(54f))
             updateWindowLayoutSafe()
         },
         onEnd = {
@@ -206,8 +193,8 @@ class HyperFloatingWindow(
     }
 
     private fun buildViewHierarchy() {
-        val topBarH = context.dpInt(28f)
-        val bottomBarH = context.dpInt(22f)
+        val topBarH = context.dpInt(24f)
+        val bottomBarH = context.dpInt(18f)
 
         // Top Bar
         topBar.layoutParams = LinearLayout.LayoutParams(
@@ -241,24 +228,25 @@ class HyperFloatingWindow(
             )
         )
 
-        // Tap inside content requests keyboard focus & closes action capsule if open
         contentSlot.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 callbacks.onRequestFocus(this)
                 if (menuVisible) hideActionCapsule()
-                setFocusableState(true)
+                if (contentHost.needsSoftKeyboardFocus && target is LaunchTarget.BuiltInApplet) {
+                    setFocusableState(true)
+                }
             }
             false
         }
 
-        // Bottom Bar with HyperOS Pill
+        // Bottom Bar
         bottomBar.layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             bottomBarH
         )
         bottomBar.addView(
             bottomPill,
-            FrameLayout.LayoutParams(context.dpInt(64f), context.dpInt(4.2f), Gravity.CENTER)
+            FrameLayout.LayoutParams(context.dpInt(58f), context.dpInt(3.8f), Gravity.CENTER)
         )
 
         chromeColumn.addView(topBar)
@@ -273,7 +261,6 @@ class HyperFloatingWindow(
             )
         )
 
-        // Curved Corner Resize Arcs (non-touchable visual layer)
         rootContainer.addView(
             cornerArcsView,
             FrameLayout.LayoutParams(
@@ -282,7 +269,6 @@ class HyperFloatingWindow(
             )
         )
 
-        // Hairline Glass Border
         rootContainer.addView(
             borderOverlay,
             FrameLayout.LayoutParams(
@@ -291,8 +277,7 @@ class HyperFloatingWindow(
             )
         )
 
-        // Invisible comfortable touch grabbers at bottom-left and bottom-right corners (38dp x 38dp)
-        val grabSize = context.dpInt(38f)
+        val grabSize = context.dpInt(36f)
         rootContainer.addView(
             bottomLeftGrabber,
             FrameLayout.LayoutParams(grabSize, grabSize, Gravity.BOTTOM or Gravity.START)
@@ -302,15 +287,7 @@ class HyperFloatingWindow(
             FrameLayout.LayoutParams(grabSize, grabSize, Gravity.BOTTOM or Gravity.END)
         )
 
-        // Mini-window touch shield
-        miniTouchShield.addView(
-            miniCornerBadge,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply { bottomMargin = context.dpInt(8f) }
-        )
+        // Clean frameless Mini Window touch interceptor (no text pill obscuring the app!)
         rootContainer.addView(
             miniTouchShield,
             FrameLayout.LayoutParams(
@@ -319,14 +296,8 @@ class HyperFloatingWindow(
             )
         )
 
-        // Docked edge tab
-        dockedEdgeView.addView(
-            dockedLabel,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        )
+        // Build HyperOS Floating Icon edge-dock view with real app icon
+        buildDockedIconContent(dockLeft = false)
         rootContainer.addView(
             dockedEdgeView,
             FrameLayout.LayoutParams(
@@ -335,13 +306,95 @@ class HyperFloatingWindow(
             )
         )
 
-        // Outside touch releases keyboard focus back to underlying apps
         rootContainer.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
                 if (menuVisible) hideActionCapsule()
                 setFocusableState(false)
             }
             false
+        }
+    }
+
+    private fun buildDockedIconContent(dockLeft: Boolean) {
+        dockedEdgeView.removeAllViews()
+        val dark = prefs.darkChrome
+        val bg = if (dark) Color.argb(215, 28, 30, 38) else Color.argb(232, 248, 250, 254)
+        val stroke = if (dark) Color.argb(65, 255, 255, 255) else Color.argb(38, 0, 0, 0)
+        dockedEdgeView.background = createEdgeDockDrawable(
+            fillColor = bg,
+            strokeColor = stroke,
+            strokeWidthPx = context.dpInt(1.2f),
+            innerRadiusPx = context.dp(24f),
+            dockLeft = dockLeft
+        )
+        dockedEdgeView.setPadding(
+            if (dockLeft) context.dpInt(6f) else context.dpInt(8f),
+            context.dpInt(6f),
+            if (dockLeft) context.dpInt(8f) else context.dpInt(6f),
+            context.dpInt(6f)
+        )
+
+        val iconView = createFloatingIconView()
+        dockedChevron.text = if (dockLeft) "›" else "‹"
+        dockedChevron.setTextColor(if (dark) Color.argb(175, 240, 244, 250) else Color.argb(175, 30, 34, 44))
+        val chevronLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            if (dockLeft) marginStart = context.dpInt(2f) else marginEnd = context.dpInt(2f)
+        }
+
+        if (dockLeft) {
+            dockedEdgeView.addView(iconView)
+            dockedEdgeView.addView(dockedChevron, chevronLp)
+        } else {
+            dockedEdgeView.addView(dockedChevron, chevronLp)
+            dockedEdgeView.addView(iconView)
+        }
+    }
+
+    private fun createFloatingIconView(): View {
+        val iconSize = context.dpInt(36f)
+        val squircleRadius = context.dp(10f)
+
+        val installedTarget = target as? LaunchTarget.InstalledApp
+        if (installedTarget != null) {
+            val drawable = runCatching {
+                context.packageManager.getApplicationIcon(installedTarget.packageName)
+            }.getOrNull()
+            if (drawable != null) {
+                return ImageView(context).apply {
+                    setImageDrawable(drawable)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    clipToOutline = true
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, squircleRadius)
+                        }
+                    }
+                    layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
+                }
+            }
+        }
+
+        // Crisp colored squircle icon for built-in applets
+        val (badge, colorHex) = when (target) {
+            is LaunchTarget.BuiltInApplet -> when (target.appletType) {
+                AppletType.BROWSER -> "WEB" to "#0D84FF"
+                AppletType.NOTES -> "NOTE" to "#FF9F0A"
+                AppletType.CALCULATOR -> "123" to "#30D158"
+            }
+            is LaunchTarget.InstalledApp -> target.displayName.take(2).uppercase() to "#0D84FF"
+        }
+
+        return TextView(context).apply {
+            text = badge
+            textSize = if (badge.length > 2) 9.5f else 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            paint.isFakeBoldText = true
+            background = createGlassDrawable(Color.parseColor(colorHex), 0, 0, squircleRadius)
+            layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
         }
     }
 
@@ -354,10 +407,12 @@ class HyperFloatingWindow(
 
     private fun applyThemeAndPrefs() {
         val dark = prefs.darkChrome
-        val chromeBg = if (dark) Color.parseColor("#F0181A20") else Color.parseColor("#F5F6F8FC")
+        val isDocked = mode == WindowMode.DOCKED_LEFT || mode == WindowMode.DOCKED_RIGHT
+        val chromeBg = if (isDocked) Color.TRANSPARENT
+        else if (dark) Color.parseColor("#181A20") else Color.parseColor("#F6F8FC")
         val barBg = if (dark) Color.parseColor("#1D2028") else Color.parseColor("#EFF2F7")
-        val borderColor = if (dark) Color.argb(56, 255, 255, 255) else Color.argb(34, 0, 0, 0)
-        val pillColor = if (dark) Color.argb(135, 255, 255, 255) else Color.argb(115, 30, 35, 45)
+        val borderColor = if (dark) Color.argb(64, 255, 255, 255) else Color.argb(38, 0, 0, 0)
+        val pillColor = if (dark) Color.argb(145, 255, 255, 255) else Color.argb(120, 30, 35, 45)
 
         rootContainer.setBackgroundColor(chromeBg)
         topBar.setBackgroundColor(barBg)
@@ -366,25 +421,30 @@ class HyperFloatingWindow(
         threeDotHandle.darkTheme = dark
 
         bottomPill.background = createGlassDrawable(pillColor, 0, 0, context.dp(3f))
+        val activeRadius = if (mode == WindowMode.MINI) context.dp(20f) else context.dp(prefs.cornerRadiusDp)
+        borderOverlay.visibility = if (isDocked) View.GONE else View.VISIBLE
         borderOverlay.background = createGlassDrawable(
             Color.TRANSPARENT,
             borderColor,
             context.dpInt(1.2f),
-            context.dp(prefs.cornerRadiusDp)
+            activeRadius
         )
 
         cornerArcsView.darkTheme = dark
         cornerArcsView.cornerRadiusPx = context.dp(prefs.cornerRadiusDp)
         cornerArcsView.arcsVisible = prefs.showCornerArcs && mode == WindowMode.FLOATING
 
-        dockedEdgeView.background = createGlassDrawable(
-            Color.argb(235, 13, 132, 255),
-            Color.argb(95, 255, 255, 255),
-            context.dpInt(1.5f),
-            context.dp(22f)
-        )
+        if (isDocked) {
+            buildDockedIconContent(dockLeft = mode == WindowMode.DOCKED_LEFT)
+        }
 
-        applyBlurBehind(layoutParams, prefs.blurEnabled, context.dpInt(18f))
+        // CRITICAL: Never use FLAG_BLUR_BEHIND (which blurs the whole home screen/game!).
+        // Only apply localized window surface blur when docked as a translucent edge icon.
+        applyWindowSurfaceBlur(
+            layoutParams,
+            enabled = isDocked && prefs.blurEnabled,
+            blurRadiusPx = if (isDocked) context.dpInt(20f) else 0
+        )
     }
 
     fun attach(offsetIndex: Int = 0) {
@@ -392,7 +452,6 @@ class HyperFloatingWindow(
         val sw = screenWidth()
         val sh = screenHeight()
 
-        // HyperOS 2.0 default portrait floating window proportions (~74% width, ~56% height)
         val defaultW = (sw * 0.74f).toInt().coerceIn(context.dpInt(248f), context.dpInt(360f))
         val defaultH = (sh * 0.56f).toInt().coerceIn(context.dpInt(380f), context.dpInt(580f))
         val offsetPx = offsetIndex * context.dpInt(22f)
@@ -402,9 +461,8 @@ class HyperFloatingWindow(
         savedFloatX = ((sw - defaultW) / 2 + offsetPx).coerceIn(context.dpInt(10f), sw - defaultW - context.dpInt(10f))
         savedFloatY = ((sh - defaultH) / 3 + offsetPx).coerceIn(context.dpInt(44f), sh - defaultH - context.dpInt(60f))
 
-        // Start slightly scaled down and spring pop open (HyperOS launch animation)
-        val startW = (defaultW * 0.78f).toInt()
-        val startH = (defaultH * 0.78f).toInt()
+        val startW = (defaultW * 0.80f).toInt()
+        val startH = (defaultH * 0.80f).toInt()
         val startX = savedFloatX + (defaultW - startW) / 2
         val startY = savedFloatY + (defaultH - startH) / 2
 
@@ -450,7 +508,7 @@ class HyperFloatingWindow(
     }
 
     // -------------------------------------------------------------------------
-    // 1. TOP BAR & 3-DOT CAPSULE GESTURES (Move, Tap Menu, Corner Snap to Mini)
+    // 1. TOP BAR & 3-DOT CAPSULE GESTURES (Move, Menu, Corner Mini, Side Icon Dock)
     // -------------------------------------------------------------------------
     private fun setupTopBarGestures() {
         var downRawX = 0f
@@ -459,6 +517,7 @@ class HyperFloatingWindow(
         var startY = 0
         var isDragging = false
         var activeCornerCue: MiniCorner? = null
+        var activeEdgeDockSide: Int = 0 // -1 left, +1 right, 0 none
 
         topBar.setOnTouchListener { _, event ->
             if (mode != WindowMode.FLOATING) return@setOnTouchListener false
@@ -473,6 +532,7 @@ class HyperFloatingWindow(
                     startY = layoutParams.y
                     isDragging = false
                     activeCornerCue = null
+                    activeEdgeDockSide = 0
                     threeDotHandle.isPressedOrDragging = false
                     true
                 }
@@ -490,29 +550,55 @@ class HyperFloatingWindow(
                         val sw = screenWidth()
                         val sh = screenHeight()
                         layoutParams.x = (startX + dx).toInt()
-                            .coerceIn(-layoutParams.width / 3, sw - (layoutParams.width * 2) / 3)
+                            .coerceIn(-layoutParams.width / 2, sw - layoutParams.width / 2)
                         layoutParams.y = (startY + dy).toInt()
                             .coerceIn(context.dpInt(24f), sh - context.dpInt(80f))
                         updateWindowLayoutSafe()
 
-                        // HyperOS signature: Dragging top handle into top-left or top-right corner previews Mini Window!
                         val cornerZoneW = sw * 0.28f
-                        val cornerZoneH = sh * 0.22f
+                        val cornerZoneH = sh * 0.20f
+                        val edgeZonePx = context.dp(24f)
+
                         val detectedCorner = when {
                             event.rawY < cornerZoneH && event.rawX < cornerZoneW -> MiniCorner.TOP_LEFT
                             event.rawY < cornerZoneH && event.rawX > sw - cornerZoneW -> MiniCorner.TOP_RIGHT
                             else -> null
                         }
-                        if (detectedCorner != activeCornerCue) {
+
+                        val detectedEdge = if (detectedCorner == null && event.rawY >= cornerZoneH) {
+                            when {
+                                event.rawX <= edgeZonePx -> -1
+                                event.rawX >= sw - edgeZonePx -> 1
+                                else -> 0
+                            }
+                        } else {
+                            0
+                        }
+
+                        if (detectedCorner != activeCornerCue || detectedEdge != activeEdgeDockSide) {
                             activeCornerCue = detectedCorner
-                            if (detectedCorner != null) {
-                                HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.THRESHOLD_CROSS)
-                                val rect = computeMiniBounds(detectedCorner)
-                                dropZoneOverlay.show(
-                                    HyperDropZoneOverlay.Cue.GhostRect(rect, "Mini Window")
-                                )
-                            } else {
-                                dropZoneOverlay.hide()
+                            activeEdgeDockSide = detectedEdge
+                            when {
+                                detectedCorner != null -> {
+                                    HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.THRESHOLD_CROSS)
+                                    dropZoneOverlay.show(
+                                        HyperDropZoneOverlay.Cue.GhostRect(computeMiniBounds(detectedCorner), "Mini Window")
+                                    )
+                                }
+                                detectedEdge != 0 -> {
+                                    HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.THRESHOLD_CROSS)
+                                    val tabW = context.dp(56f)
+                                    val tabH = context.dp(62f)
+                                    val top = (event.rawY - tabH / 2f).coerceIn(context.dp(72f), sh - tabH - context.dp(96f))
+                                    val left = if (detectedEdge < 0) 0f else sw - tabW
+                                    dropZoneOverlay.show(
+                                        HyperDropZoneOverlay.Cue.GhostRect(
+                                            RectF(left, top, left + tabW, top + tabH),
+                                            "Ikon Tepi"
+                                        )
+                                    )
+                                }
+                                else -> dropZoneOverlay.hide()
                             }
                         }
                     }
@@ -524,17 +610,20 @@ class HyperFloatingWindow(
                     dropZoneOverlay.hide()
 
                     if (!isDragging) {
-                        // Tap on 3-dot pill toggles HyperOS 2.0 Action Capsule Menu
                         toggleActionCapsule()
                     } else if (activeCornerCue != null) {
-                        // Save pre-drag position and spring smoothly into Mini Window
                         savedFloatX = startX
                         savedFloatY = startY
                         savedFloatW = layoutParams.width
                         savedFloatH = layoutParams.height
                         enterMiniMode(preferredCorner = activeCornerCue!!)
+                    } else if (activeEdgeDockSide != 0) {
+                        savedFloatX = startX
+                        savedFloatY = startY
+                        savedFloatW = layoutParams.width
+                        savedFloatH = layoutParams.height
+                        enterDockedEdge(leftSide = activeEdgeDockSide < 0, preferredY = event.rawY.toInt())
                     } else {
-                        // Keep within comfortable screen margins with gentle spring bounce
                         val sw = screenWidth()
                         val sh = screenHeight()
                         val pad = context.dpInt(8f)
@@ -566,7 +655,7 @@ class HyperFloatingWindow(
         var downRawY = 0f
         var startY = 0
         var startH = 0
-        var state = 0 // 0=neutral, 1=maximize_ready, -1=close_ready
+        var state = 0
 
         val maxThreshold = context.dp(72f)
         val closeThreshold = context.dp(58f)
@@ -579,6 +668,7 @@ class HyperFloatingWindow(
                     boundsSpring.cancel()
                     callbacks.onRequestFocus(this)
                     if (menuVisible) hideActionCapsule()
+                    contentHost.onResizeStarted()
                     downRawY = event.rawY
                     startY = layoutParams.y
                     startH = layoutParams.height
@@ -589,7 +679,6 @@ class HyperFloatingWindow(
                 MotionEvent.ACTION_MOVE -> {
                     val dy = event.rawY - downRawY
                     if (dy > 0f) {
-                        // Rubber-band stretch downward toward fullscreen
                         val stretch = (dy * 0.42f).toInt()
                         layoutParams.height = (startH + stretch).coerceAtMost(screenHeight() - context.dpInt(48f))
                         updateWindowLayoutSafe()
@@ -609,7 +698,6 @@ class HyperFloatingWindow(
                             dropZoneOverlay.hide()
                         }
                     } else {
-                        // Dragging UP: smoothly lifts window and shows dismiss cue
                         val lift = (dy * 0.55f).toInt()
                         layoutParams.y = (startY + lift).coerceAtLeast(context.dpInt(18f))
                         val progress = (abs(dy) / closeThreshold).coerceIn(0f, 1f)
@@ -640,7 +728,6 @@ class HyperFloatingWindow(
                         1 -> triggerMaximizeAnimation()
                         -1 -> triggerDismissAnimation()
                         else -> {
-                            // Spring snap back cleanly
                             boundsSpring.animateTo(
                                 layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
                                 layoutParams.x, startY, layoutParams.width, startH,
@@ -656,7 +743,7 @@ class HyperFloatingWindow(
     }
 
     // -------------------------------------------------------------------------
-    // 3. CURVED CORNER RESIZE ARCS (Bottom-Left & Bottom-Right Live Resize)
+    // 3. CURVED CORNER RESIZE ARCS (Zero-Delay GPU Stretch + Settle Resize)
     // -------------------------------------------------------------------------
     private fun setupCornerResizeGestures() {
         attachCornerResizer(bottomLeftGrabber, isLeft = true)
@@ -684,6 +771,7 @@ class HyperFloatingWindow(
                     boundsSpring.cancel()
                     callbacks.onRequestFocus(this)
                     if (menuVisible) hideActionCapsule()
+                    contentHost.onResizeStarted()
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startX = layoutParams.x
@@ -713,11 +801,11 @@ class HyperFloatingWindow(
                     layoutParams.width = clampedW
                     layoutParams.height = clampedH
                     if (isLeft) {
-                        layoutParams.x = (startX + (startW - clampedW)).coerceIn(context.dpInt(6f), sw - clampedW - context.dpInt(6f))
+                        layoutParams.x = (startX + (startW - clampedW))
+                            .coerceIn(context.dpInt(6f), sw - clampedW - context.dpInt(6f))
                     }
                     updateWindowLayoutSafe()
 
-                    // Shrink-to-Mini detection (iconic HyperOS gesture!)
                     val wantMini = rawNewW < miniSnapThresholdW
                     if (wantMini != shrinkToMiniReady) {
                         shrinkToMiniReady = wantMini
@@ -776,7 +864,7 @@ class HyperFloatingWindow(
     }
 
     // -------------------------------------------------------------------------
-    // 4. MINI WINDOW & SIDE-EDGE DOCK GESTURES (Velocity Flick, Tap, Trash, Tuck)
+    // 4. MINI WINDOW & HYPEROS FLOATING ICON SIDE-DOCK GESTURES
     // -------------------------------------------------------------------------
     private fun setupMiniAndDockedGestures() {
         var downRawX = 0f
@@ -843,25 +931,21 @@ class HyperFloatingWindow(
                     if (!isDragging) {
                         val now = SystemClock.uptimeMillis()
                         if (now - lastMiniTapTime < 280L) {
-                            // Double-tap Mini Window -> Fullscreen!
                             lastMiniTapTime = 0L
                             triggerMaximizeAnimation()
                         } else {
-                            // Single tap -> Restore to full Floating Window!
                             lastMiniTapTime = now
                             exitMiniToFloating()
                         }
                     } else if (overTrash) {
                         triggerDismissAnimation()
                     } else {
-                        // Check if dragged past left or right edge -> Tuck into side edge dock!
                         val sw = screenWidth()
-                        val edgeTuckMargin = context.dpInt(24f)
+                        val edgeTuckMargin = context.dpInt(20f)
                         when {
-                            layoutParams.x < -edgeTuckMargin -> enterDockedEdge(leftSide = true)
-                            layoutParams.x + layoutParams.width > sw + edgeTuckMargin -> enterDockedEdge(leftSide = false)
+                            layoutParams.x < -edgeTuckMargin -> enterDockedEdge(leftSide = true, preferredY = layoutParams.y)
+                            layoutParams.x + layoutParams.width > sw + edgeTuckMargin -> enterDockedEdge(leftSide = false, preferredY = layoutParams.y)
                             else -> {
-                                // Predict destination corner from current position + fling velocity (Folme physics!)
                                 val projectedCx = layoutParams.x + layoutParams.width / 2f + vx * 0.14f
                                 val projectedCy = layoutParams.y + layoutParams.height / 2f + vy * 0.14f
                                 val preferred = when {
@@ -890,33 +974,64 @@ class HyperFloatingWindow(
             }
         }
 
-        // Docked Edge Tab: Tap to pop right back into Floating Window (or drag vertically)
+        // HyperOS Floating Icon Edge Tab: Tap/swipe inward -> restore, drag vertically -> reposition, drag to X -> close
+        var dockDownX = 0f
         var dockDownY = 0f
+        var dockStartX = 0
         var dockStartY = 0
         var dockMoved = false
+        var dockOverTrash = false
 
         dockedEdgeView.setOnTouchListener { _, event ->
             if (mode != WindowMode.DOCKED_LEFT && mode != WindowMode.DOCKED_RIGHT) return@setOnTouchListener false
+            val isLeft = mode == WindowMode.DOCKED_LEFT
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    dockDownX = event.rawX
                     dockDownY = event.rawY
+                    dockStartX = layoutParams.x
                     dockStartY = layoutParams.y
                     dockMoved = false
+                    dockOverTrash = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - dockDownX
                     val dy = event.rawY - dockDownY
-                    if (abs(dy) > touchSlop) dockMoved = true
+                    if (!dockMoved && hypot(dx, dy) > touchSlop) {
+                        dockMoved = true
+                        dropZoneOverlay.show(HyperDropZoneOverlay.Cue.MiniTrash(hovered = false))
+                    }
                     if (dockMoved) {
+                        layoutParams.x = (dockStartX + dx).toInt()
                         layoutParams.y = (dockStartY + dy).toInt()
-                            .coerceIn(context.dpInt(64f), screenHeight() - context.dpInt(140f))
+                            .coerceIn(context.dpInt(56f), screenHeight() - context.dpInt(110f))
                         updateWindowLayoutSafe()
+
+                        val nowOverTrash = dropZoneOverlay.isInMiniTrashZone(
+                            event.rawX, event.rawY, screenWidth(), screenHeight()
+                        )
+                        if (nowOverTrash != dockOverTrash) {
+                            dockOverTrash = nowOverTrash
+                            if (nowOverTrash) {
+                                HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.THRESHOLD_CROSS)
+                            }
+                            dropZoneOverlay.show(HyperDropZoneOverlay.Cue.MiniTrash(hovered = nowOverTrash))
+                        }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!dockMoved) {
-                        exitMiniToFloating()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dropZoneOverlay.hide()
+                    val pullInward = if (isLeft) (event.rawX - dockDownX) else (dockDownX - event.rawX)
+                    when {
+                        dockOverTrash -> triggerDismissAnimation()
+                        !dockMoved || pullInward > context.dp(42f) -> exitMiniToFloating()
+                        else -> {
+                            // Snap cleanly back flush against left or right edge
+                            val snapLeft = event.rawX < screenWidth() / 2f
+                            enterDockedEdge(leftSide = snapLeft, preferredY = layoutParams.y)
+                        }
                     }
                     true
                 }
@@ -926,7 +1041,7 @@ class HyperFloatingWindow(
     }
 
     // -------------------------------------------------------------------------
-    // MODE TRANSITIONS (Floating <-> Mini <-> Docked Edge <-> Fullscreen / Close)
+    // MODE TRANSITIONS
     // -------------------------------------------------------------------------
     fun enterMiniMode(preferredCorner: MiniCorner = MiniCorner.TOP_RIGHT) {
         if (menuVisible) hideActionCapsule()
@@ -936,6 +1051,10 @@ class HyperFloatingWindow(
         assignedMiniCorner = chosen
         mode = WindowMode.MINI
 
+        // Notify host BEFORE shrinking so VirtualDisplay stays locked at full phone resolution!
+        contentHost.onModeChanged(mode)
+        callbacks.onModeChanged(this, mode)
+
         topBar.visibility = View.GONE
         bottomBar.visibility = View.GONE
         cornerArcsView.arcsVisible = false
@@ -944,12 +1063,11 @@ class HyperFloatingWindow(
         dockedEdgeView.visibility = View.GONE
         chromeColumn.visibility = View.VISIBLE
         miniTouchShield.visibility = View.VISIBLE
+        applyThemeAndPrefs()
         rootContainer.invalidateOutline()
 
         val targetRect = computeMiniBounds(chosen)
         HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.SNAP_CONFIRM)
-        callbacks.onModeChanged(this, mode)
-        contentHost.onModeChanged(mode)
 
         boundsSpring.animateTo(
             layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
@@ -958,21 +1076,26 @@ class HyperFloatingWindow(
         )
     }
 
-    private fun enterDockedEdge(leftSide: Boolean) {
+    private fun enterDockedEdge(leftSide: Boolean, preferredY: Int = layoutParams.y) {
+        if (menuVisible) hideActionCapsule()
+        setFocusableState(false)
         mode = if (leftSide) WindowMode.DOCKED_LEFT else WindowMode.DOCKED_RIGHT
+
+        contentHost.onModeChanged(mode)
+        callbacks.onModeChanged(this, mode)
+
         chromeColumn.visibility = View.GONE
         miniTouchShield.visibility = View.GONE
         dockedEdgeView.visibility = View.VISIBLE
+        applyThemeAndPrefs()
         rootContainer.invalidateOutline()
 
-        val tabW = context.dpInt(44f)
-        val tabH = context.dpInt(64f)
-        val targetX = if (leftSide) -context.dpInt(8f) else screenWidth() - tabW + context.dpInt(8f)
-        val targetY = layoutParams.y.coerceIn(context.dpInt(72f), screenHeight() - context.dpInt(140f))
+        val tabW = context.dpInt(58f)
+        val tabH = context.dpInt(56f)
+        val targetX = if (leftSide) 0 else screenWidth() - tabW
+        val targetY = preferredY.coerceIn(context.dpInt(72f), screenHeight() - context.dpInt(140f))
 
         HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.SNAP_CONFIRM)
-        callbacks.onModeChanged(this, mode)
-        contentHost.onModeChanged(mode)
 
         boundsSpring.animateTo(
             layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
@@ -990,7 +1113,7 @@ class HyperFloatingWindow(
         bottomBar.visibility = View.VISIBLE
         bottomLeftGrabber.visibility = View.VISIBLE
         bottomRightGrabber.visibility = View.VISIBLE
-        cornerArcsView.arcsVisible = prefs.showCornerArcs
+        applyThemeAndPrefs()
         rootContainer.invalidateOutline()
 
         HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.SNAP_CONFIRM)
@@ -1040,9 +1163,6 @@ class HyperFloatingWindow(
             .start()
     }
 
-    // -------------------------------------------------------------------------
-    // 3-DOT ACTION CAPSULE POPUP
-    // -------------------------------------------------------------------------
     private fun toggleActionCapsule() {
         if (menuVisible) hideActionCapsule() else showActionCapsule()
     }
@@ -1093,7 +1213,7 @@ class HyperFloatingWindow(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            ).apply { topMargin = context.dpInt(32f) }
+            ).apply { topMargin = context.dpInt(28f) }
         )
         menu.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start()
     }
@@ -1117,8 +1237,8 @@ class HyperFloatingWindow(
         val sw = screenWidth().toFloat()
         val sh = screenHeight().toFloat()
         val isLandscapeWindow = savedFloatW > savedFloatH
-        val miniW = context.dp(if (isLandscapeWindow) 172f else 108f)
-        val miniH = context.dp(if (isLandscapeWindow) 104f else 182f)
+        val miniW = context.dp(if (isLandscapeWindow) 170f else 98f)
+        val miniH = context.dp(if (isLandscapeWindow) 98f else 174f)
         val marginX = context.dp(14f)
         val marginTop = context.dp(56f)
         val marginBottom = context.dp(96f)

@@ -7,9 +7,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
-import android.os.Build
-import android.os.SystemClock
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -27,14 +26,18 @@ import com.hyperfloat.app.overlay.createGlassDrawable
 import com.hyperfloat.app.overlay.dp
 import com.hyperfloat.app.overlay.dpInt
 import com.hyperfloat.app.shizuku.ShizukuBridge
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Hosts ANY installed third-party Android app inside the HyperOS Floating Window!
  *
- * - When Shizuku VirtualDisplay is connected: renders the real live app onto a TextureView
- *   with full multi-touch & Back key injection + dynamic VirtualDisplay resizing!
- * - When Shizuku is not active yet: displays a clean HyperOS App Card with 1-tap
- *   Android Native Freeform launcher + Shizuku quick-connect trigger.
+ * - Keeps VirtualDisplay at full crisp phone resolution (min shortSide 720px @ 320dpi)
+ * - Freezes VirtualDisplay resizing during active corner drag & in MINI/DOCKED mode
+ *   so GPU scaling stays 120Hz with ZERO resize lag/delay!
+ * - Dispatches touch events asynchronously on a dedicated ordered single-thread executor
+ *   with deviceId=0 and SOURCE_TOUCHSCREEN for 100% reliable Android 10–16 input injection.
  */
 @SuppressLint("ClickableViewAccessibility")
 class VirtualDisplayAppHost(
@@ -44,11 +47,21 @@ class VirtualDisplayAppHost(
 ) : HyperFloatingWindow.WindowContentHost {
 
     private val root = FrameLayout(context)
+    private val ipcExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
     private var virtualDisplayId: Int = -1
     private var renderSurface: Surface? = null
+    private var surfaceTextureRef: SurfaceTexture? = null
+    private var currentMode: WindowMode = WindowMode.FLOATING
+    private var isActivelyResizing: Boolean = false
+
+    // Full logical phone resolution (never shrunk to tiny mini-window px!)
+    @Volatile
     private var vdWidth = 720
+    @Volatile
     private var vdHeight = 1280
-    private var vdDpi = 320
+    private val vdDpi = 320
 
     override val view: View get() = root
     override val supportsBackKey: Boolean get() = virtualDisplayId >= 0
@@ -61,6 +74,24 @@ class VirtualDisplayAppHost(
         }
     }
 
+    private fun computeVirtualResolution(viewW: Int, viewH: Int): Pair<Int, Int> {
+        val safeW = viewW.coerceAtLeast(100)
+        val safeH = viewH.coerceAtLeast(100)
+        val targetShortSide = 720f
+
+        return if (safeW <= safeH) {
+            val aspect = (safeH.toFloat() / safeW.toFloat()).coerceIn(1.1f, 2.25f)
+            val w = targetShortSide.roundToInt()
+            val h = ((targetShortSide * aspect).roundToInt() / 2) * 2
+            w to h
+        } else {
+            val aspect = (safeW.toFloat() / safeH.toFloat()).coerceIn(1.1f, 2.25f)
+            val h = targetShortSide.roundToInt()
+            val w = ((targetShortSide * aspect).roundToInt() / 2) * 2
+            w to h
+        }
+    }
+
     private fun setupVirtualDisplayTexture() {
         val textureView = TextureView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -68,54 +99,57 @@ class VirtualDisplayAppHost(
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             isOpaque = true
+            isClickable = true
+            isFocusable = false
         }
 
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                vdWidth = width.coerceAtLeast(360)
-                vdHeight = height.coerceAtLeast(480)
-                vdDpi = (context.resources.displayMetrics.densityDpi * 0.72f).toInt().coerceIn(200, 360)
+                surfaceTextureRef = st
+                val (w, h) = computeVirtualResolution(width, height)
+                vdWidth = w
+                vdHeight = h
                 st.setDefaultBufferSize(vdWidth, vdHeight)
 
                 val surface = Surface(st)
                 renderSurface = surface
 
-                val service = ShizukuBridge.displayService
-                if (service != null) {
-                    val id = runCatching {
-                        service.createVirtualDisplay(
-                            "HyperFloat_${target.packageName}",
-                            vdWidth,
-                            vdHeight,
-                            vdDpi,
-                            surface
-                        )
-                    }.getOrDefault(-1)
+                ipcExecutor.execute {
+                    val service = ShizukuBridge.displayService
+                    if (service != null) {
+                        val id = runCatching {
+                            service.createVirtualDisplay(
+                                "HyperFloat_${target.packageName}",
+                                vdWidth,
+                                vdHeight,
+                                vdDpi,
+                                surface
+                            )
+                        }.getOrDefault(-1)
 
-                    if (id >= 0) {
-                        virtualDisplayId = id
-                        runCatching {
-                            service.launchAppOnDisplay(target.packageName, target.activityName, id)
+                        if (id >= 0) {
+                            virtualDisplayId = id
+                            runCatching {
+                                service.launchAppOnDisplay(target.packageName, target.activityName, id)
+                            }
+                        } else {
+                            root.post {
+                                root.removeAllViews()
+                                setupFallbackFreeformCard()
+                            }
                         }
-                    } else {
-                        root.removeAllViews()
-                        setupFallbackFreeformCard()
                     }
                 }
             }
 
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                if (virtualDisplayId >= 0 && width > 120 && height > 120) {
-                    vdWidth = width
-                    vdHeight = height
-                    st.setDefaultBufferSize(vdWidth, vdHeight)
-                    runCatching {
-                        ShizukuBridge.displayService?.resizeVirtualDisplay(virtualDisplayId, vdWidth, vdHeight, vdDpi)
-                    }
-                }
+                surfaceTextureRef = st
+                // Keep exact buffer size so GPU bilinear scaling is instant (0ms delay!) during drag & mini mode.
+                st.setDefaultBufferSize(vdWidth, vdHeight)
             }
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                surfaceTextureRef = null
                 releaseVirtualDisplay()
                 return true
             }
@@ -123,7 +157,7 @@ class VirtualDisplayAppHost(
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
         }
 
-        // Forward touches scaled accurately to the VirtualDisplay coordinate space
+        // Forward touches mapped accurately to VirtualDisplay with deviceId=0 and SOURCE_TOUCHSCREEN
         textureView.setOnTouchListener { v, event ->
             val id = virtualDisplayId
             val service = ShizukuBridge.displayService
@@ -133,16 +167,22 @@ class VirtualDisplayAppHost(
 
                 val pointerCount = event.pointerCount
                 val props = Array(pointerCount) { idx ->
-                    MotionEvent.PointerProperties().also { event.getPointerProperties(idx, it) }
+                    MotionEvent.PointerProperties().also {
+                        event.getPointerProperties(idx, it)
+                        it.toolType = MotionEvent.TOOL_TYPE_FINGER
+                    }
                 }
                 val coords = Array(pointerCount) { idx ->
                     MotionEvent.PointerCoords().also {
                         event.getPointerCoords(idx, it)
-                        it.x *= scaleX
-                        it.y *= scaleY
+                        it.x = (it.x * scaleX).coerceIn(0f, (vdWidth - 1).toFloat())
+                        it.y = (it.y * scaleY).coerceIn(0f, (vdHeight - 1).toFloat())
+                        it.pressure = if (it.pressure <= 0f) 1f else it.pressure
+                        it.size = if (it.size <= 0f) 1f else it.size
                     }
                 }
 
+                // deviceId = 0 is critical on Android 13–16 so InputDispatcher doesn't bind event to Display 0!
                 val mapped = MotionEvent.obtain(
                     event.downTime,
                     event.eventTime,
@@ -152,15 +192,18 @@ class VirtualDisplayAppHost(
                     coords,
                     event.metaState,
                     event.buttonState,
-                    event.xPrecision,
-                    event.yPrecision,
-                    event.deviceId,
-                    event.edgeFlags,
-                    event.source,
-                    event.flags
+                    1f,
+                    1f,
+                    0,
+                    0,
+                    InputDevice.SOURCE_TOUCHSCREEN,
+                    0
                 )
-                runCatching { service.injectMotionEvent(id, mapped) }
-                mapped.recycle()
+
+                ipcExecutor.execute {
+                    runCatching { service.injectMotionEvent(id, mapped) }
+                    mapped.recycle()
+                }
                 true
             } else {
                 false
@@ -222,7 +265,6 @@ class VirtualDisplayAppHost(
             }
         )
 
-        // Button 1: Launch in Android Native Freeform
         col.addView(
             createHyperButton(
                 label = "Buka di Freeform Android",
@@ -233,7 +275,6 @@ class VirtualDisplayAppHost(
             }
         )
 
-        // Button 2: Request Shizuku Permission
         col.addView(
             createHyperButton(
                 label = "Hubungkan Shizuku",
@@ -292,7 +333,6 @@ class VirtualDisplayAppHost(
 
         val options = ActivityOptions.makeBasic().apply {
             setLaunchBounds(bounds)
-            // Reflectively request WINDOWING_MODE_FREEFORM (5)
             runCatching {
                 val method = ActivityOptions::class.java.getMethod(
                     "setLaunchWindowingMode",
@@ -308,31 +348,55 @@ class VirtualDisplayAppHost(
         }
     }
 
+    override fun onResizeStarted() {
+        isActivelyResizing = true
+    }
+
     override fun onResized(widthPx: Int, heightPx: Int) {
-        if (virtualDisplayId >= 0 && widthPx > 140 && heightPx > 160) {
-            vdWidth = widthPx
-            vdHeight = (heightPx - context.dpInt(50f)).coerceAtLeast(160)
-            runCatching {
-                ShizukuBridge.displayService?.resizeVirtualDisplay(virtualDisplayId, vdWidth, vdHeight, vdDpi)
+        isActivelyResizing = false
+        if (currentMode != WindowMode.FLOATING) return
+        val id = virtualDisplayId
+        if (id >= 0 && widthPx > 220 && heightPx > 220) {
+            val contentH = (heightPx - context.dpInt(44f)).coerceAtLeast(220)
+            val (newW, newH) = computeVirtualResolution(widthPx, contentH)
+            // Only resize VirtualDisplay once after user releases finger, if aspect ratio changed meaningfully
+            if (abs(newW - vdWidth) >= 48 || abs(newH - vdHeight) >= 48) {
+                vdWidth = newW
+                vdHeight = newH
+                surfaceTextureRef?.setDefaultBufferSize(vdWidth, vdHeight)
+                ipcExecutor.execute {
+                    runCatching {
+                        ShizukuBridge.displayService?.resizeVirtualDisplay(id, newW, newH, vdDpi)
+                    }
+                }
             }
         }
     }
 
-    override fun onModeChanged(mode: WindowMode) = Unit
+    override fun onModeChanged(mode: WindowMode) {
+        currentMode = mode
+        surfaceTextureRef?.setDefaultBufferSize(vdWidth, vdHeight)
+    }
 
     override fun onBackPressed() {
-        if (virtualDisplayId >= 0) {
-            runCatching {
-                ShizukuBridge.displayService?.injectKeyEvent(virtualDisplayId, KeyEvent.KEYCODE_BACK)
+        val id = virtualDisplayId
+        if (id >= 0) {
+            ipcExecutor.execute {
+                runCatching {
+                    ShizukuBridge.displayService?.injectKeyEvent(id, KeyEvent.KEYCODE_BACK)
+                }
             }
         }
     }
 
     override fun onMaximizeRequested(): Boolean {
+        val id = virtualDisplayId
         val service = ShizukuBridge.displayService
-        if (virtualDisplayId >= 0 && service != null) {
-            runCatching {
-                service.moveAppToDefaultDisplay(target.packageName, target.activityName)
+        if (id >= 0 && service != null) {
+            ipcExecutor.execute {
+                runCatching {
+                    service.moveAppToDefaultDisplay(target.packageName, target.activityName)
+                }
             }
             return true
         }
@@ -348,13 +412,16 @@ class VirtualDisplayAppHost(
 
     override fun onDestroy() {
         releaseVirtualDisplay()
+        ipcExecutor.shutdown()
     }
 
     private fun releaseVirtualDisplay() {
         val id = virtualDisplayId
         virtualDisplayId = -1
         if (id >= 0) {
-            runCatching { ShizukuBridge.displayService?.releaseVirtualDisplay(id) }
+            ipcExecutor.execute {
+                runCatching { ShizukuBridge.displayService?.releaseVirtualDisplay(id) }
+            }
         }
         renderSurface?.release()
         renderSurface = null

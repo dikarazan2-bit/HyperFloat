@@ -6,7 +6,10 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.hardware.input.InputManager
 import android.os.Build
+import android.os.IBinder
 import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -18,13 +21,19 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Runs inside Shizuku's privileged shell/ADB process (UID 2000).
  * Creates trusted VirtualDisplays and injects touch/key input directly into
- * third-party apps rendered inside HyperOS floating windows.
+ * third-party apps rendered inside HyperOS floating windows across Android 10–16.
  */
 @Keep
 class HyperDisplayUserService : IHyperDisplayService.Stub {
 
     private val displays = ConcurrentHashMap<Int, VirtualDisplay>()
     private var serviceContext: Context? = null
+
+    @Volatile
+    private var cachedInjectorTarget: Any? = null
+
+    @Volatile
+    private var cachedInjectMethod: java.lang.reflect.Method? = null
 
     @Keep
     constructor() {
@@ -71,32 +80,40 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         val ctx = obtainContext() ?: return -1
         val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
 
-        // Combine standard public/own-content flags with Android's trusted + touch flags
-        val flagTrusted = 1 shl 10 // DisplayManager.VIRTUAL_DISPLAY_FLAG_TRUSTED
-        val flagSupportsTouch = 1 shl 6 // DisplayManager.VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
-        val flagDestroyOnRemoval = 1 shl 8
-        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-            flagTrusted or
-            flagSupportsTouch or
-            flagDestroyOnRemoval
+        val flagSupportsTouch = 1 shl 6 // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
+        val flagRotatesWithContent = 1 shl 7 // VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT
+        val flagDestroyOnRemoval = 1 shl 8 // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
+        val flagShouldShowSysDecor = 1 shl 9 // VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
+        val flagTrusted = 1 shl 10 // VIRTUAL_DISPLAY_FLAG_TRUSTED
+        val flagOwnDisplayGroup = 1 shl 11 // VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
+        val flagAlwaysUnlocked = 1 shl 12 // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
+        val flagOwnFocus = 1 shl 14 // VIRTUAL_DISPLAY_FLAG_OWN_FOCUS (Android 14–16!)
 
-        val vd = runCatching {
-            dm.createVirtualDisplay(name, width, height, dpi.coerceIn(120, 640), surface, flags)
-        }.getOrElse {
-            // Fallback without trusted flag on restricted builds
-            runCatching {
-                dm.createVirtualDisplay(
-                    name,
-                    width,
-                    height,
-                    dpi.coerceIn(120, 640),
-                    surface,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                )
-            }.getOrNull()
-        } ?: return -1
+        val fullFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+            flagSupportsTouch or
+            flagRotatesWithContent or
+            flagDestroyOnRemoval or
+            flagShouldShowSysDecor or
+            flagTrusted or
+            flagOwnDisplayGroup or
+            flagAlwaysUnlocked or
+            flagOwnFocus
+
+        val mediumFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+            flagSupportsTouch or
+            flagDestroyOnRemoval or
+            flagTrusted
+
+        val basicFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+
+        val safeDpi = dpi.coerceIn(160, 480)
+        val vd = runCatching { dm.createVirtualDisplay(name, width, height, safeDpi, surface, fullFlags) }
+            .recoverCatching { dm.createVirtualDisplay(name, width, height, safeDpi, surface, mediumFlags) }
+            .recoverCatching { dm.createVirtualDisplay(name, width, height, safeDpi, surface, basicFlags) }
+            .getOrNull() ?: return -1
 
         val displayId = vd.display.displayId
         displays[displayId] = vd
@@ -106,7 +123,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     override fun resizeVirtualDisplay(displayId: Int, width: Int, height: Int, dpi: Int) {
         val vd = displays[displayId] ?: return
         runCatching {
-            vd.resize(width.coerceAtLeast(160), height.coerceAtLeast(160), dpi.coerceIn(120, 640))
+            vd.resize(width.coerceAtLeast(360), height.coerceAtLeast(360), dpi.coerceIn(160, 480))
         }
     }
 
@@ -162,9 +179,12 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     override fun injectMotionEvent(displayId: Int, event: MotionEvent?) {
         if (event == null || displayId < 0) return
         runCatching {
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
             val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
             setDisplayId.invoke(event, displayId)
             injectInputEvent(event)
+        }.onFailure {
+            Log.e(TAG, "injectMotionEvent failed on display=$displayId", it)
         }
     }
 
@@ -173,26 +193,85 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         if (displayId < 0) return
         runCatching {
             val now = SystemClock.uptimeMillis()
-            val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
-            val up = KeyEvent(now, now + 15, KeyEvent.ACTION_UP, keyCode, 0)
+            val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            val up = KeyEvent(now, now + 15, KeyEvent.ACTION_UP, keyCode, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD)
             val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
             setDisplayId.invoke(down, displayId)
             setDisplayId.invoke(up, displayId)
             injectInputEvent(down)
             injectInputEvent(up)
+        }.onFailure {
+            Log.e(TAG, "injectKeyEvent failed on display=$displayId", it)
         }
     }
 
+    /**
+     * Resolves input injection across Android 10–16:
+     * 1. Android 14–16: android.hardware.input.InputManagerGlobal.getInstance().injectInputEvent(ev, 0)
+     * 2. Universal Binder fallback: IInputManager.Stub.asInterface(ServiceManager.getService("input")).injectInputEvent(ev, 0)
+     * 3. Android 10–13: android.hardware.input.InputManager.getInstance().injectInputEvent(ev, 0)
+     */
     @SuppressLint("PrivateApi")
     private fun injectInputEvent(event: InputEvent) {
+        val target = cachedInjectorTarget
+        val method = cachedInjectMethod
+        if (target != null && method != null) {
+            method.invoke(target, event, 0)
+            return
+        }
+
+        // Strategy 1: InputManagerGlobal (Android 14 / 15 / 16)
+        runCatching {
+            val imgClass = Class.forName("android.hardware.input.InputManagerGlobal")
+            val instance = imgClass.getMethod("getInstance").invoke(null)
+            if (instance != null) {
+                val m = imgClass.getMethod(
+                    "injectInputEvent",
+                    InputEvent::class.java,
+                    Int::class.javaPrimitiveType
+                )
+                cachedInjectorTarget = instance
+                cachedInjectMethod = m
+                m.invoke(instance, event, 0)
+                return
+            }
+        }
+
+        // Strategy 2: Direct IInputManager binder via ServiceManager
+        runCatching {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java).invoke(null, "input") as? IBinder
+            if (binder != null) {
+                val stubClass = Class.forName("android.hardware.input.IInputManager\$Stub")
+                val iim = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+                if (iim != null) {
+                    val m = iim.javaClass.getMethod(
+                        "injectInputEvent",
+                        InputEvent::class.java,
+                        Int::class.javaPrimitiveType
+                    )
+                    cachedInjectorTarget = iim
+                    cachedInjectMethod = m
+                    m.invoke(iim, event, 0)
+                    return
+                }
+            }
+        }
+
+        // Strategy 3: Legacy InputManager.getInstance() (Android 10–13)
         val imClass = InputManager::class.java
         val instance = imClass.getMethod("getInstance").invoke(null) ?: return
-        val injectMethod = imClass.getMethod(
+        val m = imClass.getMethod(
             "injectInputEvent",
             InputEvent::class.java,
             Int::class.javaPrimitiveType
         )
-        // INJECT_INPUT_EVENT_MODE_ASYNC = 0
-        injectMethod.invoke(instance, event, 0)
+        cachedInjectorTarget = instance
+        cachedInjectMethod = m
+        m.invoke(instance, event, 0)
+    }
+
+    companion object {
+        private const val TAG = "HyperDisplayUserService"
     }
 }
