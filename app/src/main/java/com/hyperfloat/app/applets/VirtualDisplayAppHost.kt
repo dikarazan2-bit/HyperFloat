@@ -390,11 +390,11 @@ class VirtualDisplayAppHost(
             ).trim()
             if (comp.contains("/")) {
                 svc.runShellCommand(
-                    "am start --display $displayId --windowingMode 1 --activity-new-task --activity-multiple-task -n $comp"
+                    "am start --display $displayId --windowingMode 1 -f 0x10000000 --activity-multiple-task -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $comp"
                 )
             } else {
                 svc.runShellCommand(
-                    "am start --display $displayId --windowingMode 1 --activity-new-task --activity-multiple-task -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${target.packageName}"
+                    "am start --display $displayId --windowingMode 1 -f 0x10000000 --activity-multiple-task -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${target.packageName}"
                 )
             }
         }

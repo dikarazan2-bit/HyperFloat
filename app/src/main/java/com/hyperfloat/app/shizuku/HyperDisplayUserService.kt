@@ -275,7 +275,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
                 "am", "start",
                 "--display", displayId.toString(),
                 "--windowingMode", "1",
-                "--activity-new-task"
+                "-f", "0x10000000"
             )
             if (multipleTask) args.add("--activity-multiple-task")
             args.addAll(listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", primaryStr))
@@ -287,7 +287,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
                 "am", "start",
                 "--display", displayId.toString(),
                 "--windowingMode", "1",
-                "--activity-new-task"
+                "-f", "0x10000000"
             )
             if (multipleTask) args.add("--activity-multiple-task")
             args.addAll(listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", launcherStr))
@@ -298,7 +298,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
             "am", "start",
             "--display", displayId.toString(),
             "--windowingMode", "1",
-            "--activity-new-task"
+            "-f", "0x10000000"
         )
         if (multipleTask) fallbackArgs.add("--activity-multiple-task")
         fallbackArgs.addAll(
