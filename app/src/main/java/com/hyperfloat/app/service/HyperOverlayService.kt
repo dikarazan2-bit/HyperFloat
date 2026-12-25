@@ -317,6 +317,15 @@ class HyperOverlayService : Service() {
         }
 
         fun launchApp(context: Context, packageName: String, activityName: String?, label: String, taskId: Int = -1) {
+            val running = activeInstance
+            if (running != null && Settings.canDrawOverlays(running)) {
+                Handler(Looper.getMainLooper()).post {
+                    running.hyperWindowManager.launch(
+                        LaunchTarget.InstalledApp(packageName, activityName, label, taskId)
+                    )
+                }
+                return
+            }
             val intent = Intent(context, HyperOverlayService::class.java).apply {
                 action = ACTION_LAUNCH_APP
                 putExtra(EXTRA_PACKAGE, packageName)

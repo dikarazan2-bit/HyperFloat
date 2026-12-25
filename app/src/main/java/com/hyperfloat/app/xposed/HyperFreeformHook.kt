@@ -151,7 +151,14 @@ class HyperFreeformHook : IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(ContextWrapper::class.java, "sendBroadcast", interceptor)
             XposedBridge.hookAllMethods(ContextWrapper::class.java, "sendBroadcastAsUser", interceptor)
         }.onFailure {
-            XposedBridge.log("$TAG: Broadcast hook failed in ${lpparam.packageName}: ${it.message}")
+            XposedBridge.log("$TAG: ContextWrapper broadcast hook failed in ${lpparam.packageName}: ${it.message}")
+        }
+        runCatching {
+            val ctxImpl = XposedHelpers.findClass("android.app.ContextImpl", lpparam.classLoader)
+            XposedBridge.hookAllMethods(ctxImpl, "sendBroadcast", interceptor)
+            XposedBridge.hookAllMethods(ctxImpl, "sendBroadcastAsUser", interceptor)
+        }.onFailure {
+            XposedBridge.log("$TAG: ContextImpl broadcast hook skipped in ${lpparam.packageName}: ${it.message}")
         }
     }
 
@@ -163,7 +170,12 @@ class HyperFreeformHook : IXposedHookLoadPackage {
                 putExtra("packageName", packageName)
                 if (!activityName.isNullOrBlank()) putExtra("activityName", activityName)
                 if (taskId > 0) putExtra("taskId", taskId)
-                addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES or Intent.FLAG_RECEIVER_FOREGROUND)
+                // 0x01000000 = Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND (ensures delivery even if frozen/cached)
+                addFlags(
+                    Intent.FLAG_INCLUDE_STOPPED_PACKAGES or
+                        Intent.FLAG_RECEIVER_FOREGROUND or
+                        0x01000000
+                )
             }
             context.sendBroadcast(redirect)
         }.onFailure {

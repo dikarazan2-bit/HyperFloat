@@ -11,3 +11,4 @@
 *.jks
 !app/hyperfloat-signing.jks
 *.keystore
+.kotlin/

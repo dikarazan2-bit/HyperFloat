@@ -193,42 +193,77 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     ): Boolean {
         if (displayId < 0) return false
 
-        // Wait briefly so WindowManagerService finishes attaching the new DisplayContent & SurfaceControl
-        // (and when launched from Launcher3 Recents, finishes releasing its Recents transition lock).
-        runCatching { Thread.sleep(if (taskId > 0) 200L else 120L) }
+        // Wait briefly for WindowManagerService to finish attaching the new DisplayContent.
+        // When coming from Launcher3 Recents (taskId > 0), Recents closing animation takes ~250–450ms;
+        // we retry across 3 checkpoints so singleTask apps (Settings, WhatsApp, TikTok) NEVER fail!
+        runCatching { Thread.sleep(if (taskId > 0) 260L else 120L) }
 
-        // Step 1: If triggered from Recents with a taskId, try moving that exact task first
-        if (taskId > 0) {
-            tryMoveTaskToDisplay(taskId, displayId)
-        }
+        val retryDelays = if (taskId > 0) longArrayOf(220L, 300L, 350L) else longArrayOf(200L, 260L)
+        for (attempt in retryDelays.indices) {
+            val candidateTaskId = when {
+                attempt == 0 && taskId > 0 -> taskId
+                else -> findTaskIdForPackageNotOnDisplay(packageName, displayId).takeIf { it > 0 } ?: taskId
+            }
 
-        // Step 2: ALWAYS wake/launch via proven `am start --display` (which has unconditional
-        // shell/root BAL exemption on Android 14–16, unlike headless Context.startActivityAsUser!).
-        wakePackageOnDisplay(packageName, activityName, displayId, multipleTask = false)
+            // 1. Move existing task (critical for singleTask apps like com.android.settings!)
+            if (candidateTaskId > 0) {
+                tryMoveTaskToDisplay(candidateTaskId, displayId)
+                tryStartTaskFromRecents(candidateTaskId, displayId)
+                runCatching { Thread.sleep(140L) }
+                if (hasTaskOnDisplay(displayId)) return true
+            }
 
-        // Step 3: Verify via IActivityTaskManager whether a task is ACTUALLY running on displayId!
-        runCatching { Thread.sleep(220L) }
-        if (hasTaskOnDisplay(displayId)) return true
-
-        // Step 4: If task stayed on Display 0 (e.g. singleTask app already open in Recents),
-        // explicitly locate and move that existing task to displayId, then wake it!
-        val existingTask = findTaskIdForPackage(packageName)
-        if (existingTask > 0 && existingTask != taskId) {
-            tryMoveTaskToDisplay(existingTask, displayId)
-            wakePackageOnDisplay(packageName, null, displayId, multipleTask = false)
-            runCatching { Thread.sleep(180L) }
+            // 2. Wake/launch using clean MAIN/LAUNCHER component (never pass MAIN/LAUNCHER with non-exported SubSettings!)
+            wakePackageOnDisplay(packageName, displayId, multipleTask = false)
+            runCatching { Thread.sleep(retryDelays[attempt]) }
             if (hasTaskOnDisplay(displayId)) return true
+
+            // 3. If singleTask woke up on Display 0 instead of displayId, grab its live taskId and move it right now!
+            val liveTask = findTaskIdForPackageNotOnDisplay(packageName, displayId)
+            if (liveTask > 0) {
+                tryMoveTaskToDisplay(liveTask, displayId)
+                tryStartTaskFromRecents(liveTask, displayId)
+                runCatching { Thread.sleep(160L) }
+                if (hasTaskOnDisplay(displayId)) return true
+            }
         }
 
-        // Step 5: Guaranteed fallback — force a fresh task instance directly on displayId
-        return wakePackageOnDisplay(packageName, null, displayId, multipleTask = true)
+        // 4. Final fallback for standard multi-instance apps
+        wakePackageOnDisplay(packageName, displayId, multipleTask = true)
+        runCatching { Thread.sleep(180L) }
+        return hasTaskOnDisplay(displayId)
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun tryStartTaskFromRecents(taskId: Int, displayId: Int): Boolean {
+        if (taskId <= 0) return false
+        return runCatching {
+            val atm = obtainActivityTaskManager() ?: return false
+            val options = ActivityOptions.makeBasic()
+            options.setLaunchDisplayId(displayId)
+            runCatching {
+                ActivityOptions::class.java
+                    .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                    .invoke(options, 1)
+            }
+            val m = atm.javaClass.getMethod(
+                "startActivityFromRecents",
+                Int::class.javaPrimitiveType,
+                Bundle::class.java
+            )
+            val result = (m.invoke(atm, taskId, options.toBundle()) as? Int) ?: -1
+            result >= 0
+        }.getOrElse {
+            Log.w(TAG, "startActivityFromRecents($taskId -> $displayId) failed: ${it.message}")
+            false
+        }
     }
 
     @SuppressLint("PrivateApi")
     private fun hasTaskOnDisplay(displayId: Int): Boolean {
         if (displayId < 0) return false
         val atm = obtainActivityTaskManager() ?: return false
-        val tasks = getRecentTasksList(atm, 16)
+        val tasks = getRecentTasksList(atm, 20)
         for (task in tasks) {
             val dispId = runCatching { task.javaClass.getField("displayId").getInt(task) }.getOrDefault(-1)
             if (dispId == displayId) return true
@@ -255,34 +290,12 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
 
     private fun wakePackageOnDisplay(
         packageName: String,
-        activityName: String?,
         displayId: Int,
         multipleTask: Boolean
     ): Boolean {
-        val launcherComp = resolveLauncherComponent(packageName)
+        val launcherStr = resolveLauncherComponent(packageName)?.flattenToShortString()
 
-        // Prefer resolved MAIN/LAUNCHER component unless explicit activity was given (and on
-        // multipleTask force-wake, ALWAYS use the clean MAIN/LAUNCHER entry point).
-        val primaryStr = when {
-            !activityName.isNullOrBlank() && !multipleTask -> "$packageName/$activityName"
-            launcherComp != null -> launcherComp.flattenToShortString()
-            else -> null
-        }
-        val launcherStr = launcherComp?.flattenToShortString()
-
-        if (primaryStr != null) {
-            val args = mutableListOf(
-                "am", "start",
-                "--display", displayId.toString(),
-                "--windowingMode", "1",
-                "-f", "0x10000000"
-            )
-            if (multipleTask) args.add("--activity-multiple-task")
-            args.addAll(listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", primaryStr))
-            if (execAndCheck(args.toTypedArray())) return true
-        }
-
-        if (launcherStr != null && launcherStr != primaryStr) {
+        if (launcherStr != null) {
             val args = mutableListOf(
                 "am", "start",
                 "--display", displayId.toString(),
@@ -334,10 +347,17 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
 
     @SuppressLint("PrivateApi")
     private fun findTaskIdForPackage(packageName: String): Int {
+        return findTaskIdForPackageNotOnDisplay(packageName, excludeDisplayId = -999)
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun findTaskIdForPackageNotOnDisplay(packageName: String, excludeDisplayId: Int): Int {
         return runCatching {
             val atm = obtainActivityTaskManager() ?: return -1
-            val tasks = getRecentTasksList(atm, 12)
+            val tasks = getRecentTasksList(atm, 20)
             for (task in tasks) {
+                val dispId = runCatching { task.javaClass.getField("displayId").getInt(task) }.getOrDefault(0)
+                if (dispId == excludeDisplayId) continue
                 val basePkg = extractTaskPackage(task)
                 if (basePkg == packageName) {
                     val idField = runCatching { task.javaClass.getField("taskId").getInt(task) }
@@ -373,8 +393,9 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         val existingTask = findTaskIdForPackage(packageName)
         if (existingTask > 0) {
             tryMoveTaskToDisplay(existingTask, 0)
+            tryStartTaskFromRecents(existingTask, 0)
         }
-        return wakePackageOnDisplay(packageName, activityName, 0, multipleTask = false)
+        return wakePackageOnDisplay(packageName, 0, multipleTask = false)
     }
 
     @SuppressLint("PrivateApi")
