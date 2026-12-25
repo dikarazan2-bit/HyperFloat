@@ -60,6 +60,8 @@ class HyperFloatingWindow(
         val view: View
         val supportsBackKey: Boolean get() = false
         val needsSoftKeyboardFocus: Boolean get() = true
+        fun onBeforeZReorder() {}
+        fun onAfterZReorder() {}
         fun onResizeStarted() {}
         fun onResized(widthPx: Int, heightPx: Int) {}
         fun onModeChanged(mode: WindowMode) {}
@@ -513,10 +515,12 @@ class HyperFloatingWindow(
 
     fun bringToFront() {
         if (!attached) return
+        contentHost.onBeforeZReorder()
         runCatching {
             windowManager.removeViewImmediate(rootContainer)
             windowManager.addView(rootContainer, layoutParams)
         }
+        contentHost.onAfterZReorder()
     }
 
     fun setFocusableState(focusable: Boolean) {

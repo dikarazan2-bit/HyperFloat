@@ -2,13 +2,18 @@ package com.hyperfloat.app.shizuku
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.ActivityOptions
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.hardware.input.InputManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.SystemClock
+import android.os.UserHandle
 import android.util.Log
 import android.view.InputDevice
 import android.view.InputEvent
@@ -118,23 +123,27 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         val ctx = obtainSystemContext() ?: return -1
         val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
 
+        val flagSecure = 1 shl 2 // VIRTUAL_DISPLAY_FLAG_SECURE (prevents black frames on FLAG_SECURE windows)
         val flagSupportsTouch = 1 shl 6 // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
         val flagDestroyOnRemoval = 1 shl 8 // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
         val flagTrusted = 1 shl 10 // VIRTUAL_DISPLAY_FLAG_TRUSTED
-        val flagOwnDisplayGroup = 1 shl 11 // VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
         val flagAlwaysUnlocked = 1 shl 12 // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
         val flagOwnFocus = 1 shl 14 // VIRTUAL_DISPLAY_FLAG_OWN_FOCUS (Android 14–16)
 
+        // NOTE: Intentionally omit VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP (1 << 11) because
+        // creating an independent display group outside VirtualDeviceManager can leave its
+        // DisplayPowerController asleep (0 rendered frames) after 1–2 create/release cycles!
         val fullFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            flagSecure or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             flagSupportsTouch or
             flagDestroyOnRemoval or
             flagTrusted or
-            flagOwnDisplayGroup or
             flagAlwaysUnlocked or
             flagOwnFocus
 
         val mediumFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            flagSecure or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             flagSupportsTouch or
             flagDestroyOnRemoval or
@@ -182,75 +191,203 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     ): Boolean {
         if (displayId < 0) return false
 
-        // Strategy 1: If taskId > 0 (e.g. tapped "Freeform" in Recents), move that live task directly onto VirtualDisplay!
+        // Wait briefly so WindowManagerService finishes attaching the new DisplayContent & SurfaceControl
+        // (and when launched from Launcher3 Recents, finishes releasing its Recents transition lock).
+        runCatching { Thread.sleep(if (taskId > 0) 240L else 160L) }
+
         if (taskId > 0) {
             val moved = tryMoveTaskToDisplay(taskId, displayId)
-            if (moved) return true
+            val resumedFromRecents = tryStartTaskFromRecents(taskId, displayId)
+            if (moved || resumedFromRecents) {
+                if (!resumedFromRecents) {
+                    // moveRootTaskToDisplay moved a stopped Recents task without resuming it; wake it now.
+                    runCatching { Thread.sleep(80L) }
+                    wakePackageOnDisplay(packageName, activityName, displayId, multipleTask = false)
+                }
+                return true
+            }
         }
 
-        // Strategy 2: Check if an existing recent task for this package exists on Display 0 and move it!
-        val existingTaskId = findTaskIdForPackage(packageName)
-        if (existingTaskId > 0) {
-            val moved = tryMoveTaskToDisplay(existingTaskId, displayId)
-            if (moved) return true
+        // Standard launch (from Smart Sidebar, Control Center, or if Recents move failed)
+        if (wakePackageOnDisplay(packageName, activityName, displayId, multipleTask = false)) {
+            return true
         }
 
-        // Strategy 3: Launch explicit component on target display WITHOUT forcing MAIN/LAUNCHER category
-        if (!activityName.isNullOrBlank()) {
-            val ok = execAndCheck(
-                arrayOf(
-                    "am", "start",
-                    "--display", displayId.toString(),
-                    "--windowingMode", "1",
-                    "--activity-new-task",
-                    "-n", "$packageName/$activityName"
-                )
+        // Final fallback: force a fresh task instance directly on displayId
+        return wakePackageOnDisplay(packageName, null, displayId, multipleTask = true)
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun buildDisplayOptionsBundle(displayId: Int): Bundle {
+        val options = ActivityOptions.makeBasic()
+        options.setLaunchDisplayId(displayId)
+        runCatching {
+            ActivityOptions::class.java
+                .getMethod("setCallerDisplayId", Int::class.javaPrimitiveType)
+                .invoke(options, displayId)
+        }
+        runCatching {
+            ActivityOptions::class.java
+                .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                .invoke(options, 1) // WINDOWING_MODE_FULLSCREEN inside the VirtualDisplay
+        }
+        return options.toBundle()
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun tryStartTaskFromRecents(taskId: Int, displayId: Int): Boolean {
+        return runCatching {
+            val atm = obtainActivityTaskManager() ?: return false
+            val bundle = buildDisplayOptionsBundle(displayId)
+            val m = atm.javaClass.getMethod(
+                "startActivityFromRecents",
+                Int::class.javaPrimitiveType,
+                Bundle::class.java
             )
-            if (ok) return true
+            val result = (m.invoke(atm, taskId, bundle) as? Int) ?: -1
+            // ActivityManager.START_SUCCESS == 0, START_TASK_TO_FRONT == 2, START_DELIVERED_TO_TOP == 3
+            result >= 0
+        }.getOrElse {
+            Log.w(TAG, "startActivityFromRecents($taskId -> $displayId) failed: ${it.message}")
+            false
         }
+    }
 
-        // Strategy 4: Resolve package's launcher activity & launch with --activity-multiple-task
-        val launcherComponent = runShellCommand("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1")
-        if (launcherComponent.contains("/")) {
-            val ok = execAndCheck(
-                arrayOf(
-                    "am", "start",
-                    "--display", displayId.toString(),
-                    "--windowingMode", "1",
-                    "--activity-new-task",
-                    "--activity-multiple-task",
-                    "-n", launcherComponent
-                )
+    @SuppressLint("PrivateApi")
+    private fun resolveLauncherComponent(packageName: String): ComponentName? {
+        obtainSystemContext()?.let { ctx ->
+            val resolved = runCatching {
+                ctx.packageManager.getLaunchIntentForPackage(packageName)?.component
+            }.getOrNull()
+            if (resolved != null) return resolved
+        }
+        val brief = runShellCommand(
+            "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName | tail -n 1"
+        )
+        if (brief.contains("/")) {
+            return ComponentName.unflattenFromString(brief.trim())
+        }
+        return null
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun tryStartActivityDirect(
+        component: ComponentName,
+        displayId: Int,
+        multipleTask: Boolean
+    ): Boolean {
+        val ctx = obtainSystemContext() ?: return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                setComponent(component)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (multipleTask) {
+                    addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                }
+            }
+            val bundle = buildDisplayOptionsBundle(displayId)
+            val userHandle = runCatching {
+                UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType).invoke(null, 0) as UserHandle
+            }.getOrElse { android.os.Process.myUserHandle() }
+
+            val startAsUser = Context::class.java.getMethod(
+                "startActivityAsUser",
+                Intent::class.java,
+                Bundle::class.java,
+                UserHandle::class.java
             )
-            if (ok) return true
+            startAsUser.invoke(ctx, intent, bundle, userHandle)
+            true
+        }.getOrElse {
+            Log.w(TAG, "startActivityAsUser($component -> $displayId) failed: ${it.message}")
+            false
+        }
+    }
+
+    private fun wakePackageOnDisplay(
+        packageName: String,
+        activityName: String?,
+        displayId: Int,
+        multipleTask: Boolean
+    ): Boolean {
+        val launcherComp = resolveLauncherComponent(packageName)
+
+        // Prefer the resolved MAIN/LAUNCHER component unless an explicit non-blank activity was requested
+        // (and on multipleTask force-wake, ALWAYS use the clean MAIN/LAUNCHER entry point).
+        val primaryComp = when {
+            !activityName.isNullOrBlank() && !multipleTask -> ComponentName(packageName, activityName)
+            launcherComp != null -> launcherComp
+            else -> null
         }
 
-        // Strategy 5: Last resort via cmd activity start-activity
-        return execAndCheck(
-            arrayOf(
+        // Fast path (~2ms): direct in-process startActivityAsUser with launchDisplayId + callerDisplayId
+        if (primaryComp != null && tryStartActivityDirect(primaryComp, displayId, multipleTask)) {
+            return true
+        }
+        if (launcherComp != null && launcherComp != primaryComp &&
+            tryStartActivityDirect(launcherComp, displayId, multipleTask)
+        ) {
+            return true
+        }
+
+        // Shell fallback via am start (works across UID 2000 Shizuku / restricted contexts)
+        val primaryStr = primaryComp?.flattenToShortString()
+        val launcherStr = launcherComp?.flattenToShortString()
+
+        if (primaryStr != null) {
+            val args = mutableListOf(
                 "am", "start",
                 "--display", displayId.toString(),
                 "--windowingMode", "1",
-                "--activity-new-task",
+                "--activity-new-task"
+            )
+            if (multipleTask) args.add("--activity-multiple-task")
+            args.add("-n")
+            args.add(primaryStr)
+            if (execAndCheck(args.toTypedArray())) return true
+        }
+
+        if (launcherStr != null && launcherStr != primaryStr) {
+            val args = mutableListOf(
+                "am", "start",
+                "--display", displayId.toString(),
+                "--windowingMode", "1",
+                "--activity-new-task"
+            )
+            if (multipleTask) args.add("--activity-multiple-task")
+            args.add("-n")
+            args.add(launcherStr)
+            if (execAndCheck(args.toTypedArray())) return true
+        }
+
+        val fallbackArgs = mutableListOf(
+            "am", "start",
+            "--display", displayId.toString(),
+            "--windowingMode", "1",
+            "--activity-new-task"
+        )
+        if (multipleTask) fallbackArgs.add("--activity-multiple-task")
+        fallbackArgs.addAll(
+            listOf(
                 "-a", "android.intent.action.MAIN",
                 "-c", "android.intent.category.LAUNCHER",
                 packageName
             )
         )
+        return execAndCheck(fallbackArgs.toTypedArray())
     }
 
     @SuppressLint("PrivateApi")
     private fun tryMoveTaskToDisplay(taskId: Int, displayId: Int): Boolean {
         return runCatching {
             val atm = obtainActivityTaskManager() ?: return false
-            // Android 12–16: moveRootTaskToDisplay(int taskId, int displayId)
             val m = atm.javaClass.getMethod(
                 "moveRootTaskToDisplay",
                 Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType
             )
             m.invoke(atm, taskId, displayId)
-            // Ensure task is resumed/focused on the new display
             runCatching {
                 val focus = atm.javaClass.getMethod("setFocusedTask", Int::class.javaPrimitiveType)
                 focus.invoke(atm, taskId)
@@ -282,27 +419,36 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
 
     private fun execAndCheck(cmd: Array<String>): Boolean {
         return runCatching {
-            val proc = Runtime.getRuntime().exec(cmd)
-            val err = proc.errorStream.bufferedReader().use { it.readText() }
+            val proc = ProcessBuilder(*cmd)
+                .redirectErrorStream(true)
+                .start()
             val out = proc.inputStream.bufferedReader().use { it.readText() }
             val code = proc.waitFor()
-            code == 0 && !err.contains("Error", ignoreCase = true) && !out.contains("Error:", ignoreCase = true)
-        }.getOrDefault(false)
+            if (code != 0 || out.contains("Error", ignoreCase = true)) {
+                Log.w(TAG, "execAndCheck failed (code=$code): ${cmd.joinToString(" ")} -> $out")
+                false
+            } else {
+                true
+            }
+        }.getOrElse {
+            Log.w(TAG, "execAndCheck threw: ${it.message}")
+            false
+        }
     }
 
     override fun moveAppToDefaultDisplay(packageName: String, activityName: String?): Boolean {
         val existingTask = findTaskIdForPackage(packageName)
-        if (existingTask > 0 && tryMoveTaskToDisplay(existingTask, 0)) {
-            return true
-        }
-        return runCatching {
-            val cmd = if (!activityName.isNullOrBlank()) {
-                arrayOf("am", "start", "--display", "0", "--activity-new-task", "-n", "$packageName/$activityName")
-            } else {
-                arrayOf("monkey", "-p", packageName, "-c", "android.intent.category.LAUNCHER", "1")
+        if (existingTask > 0) {
+            val moved = tryMoveTaskToDisplay(existingTask, 0)
+            val resumed = tryStartTaskFromRecents(existingTask, 0)
+            if (moved || resumed) {
+                if (!resumed) {
+                    wakePackageOnDisplay(packageName, activityName, 0, multipleTask = false)
+                }
+                return true
             }
-            Runtime.getRuntime().exec(cmd).waitFor() == 0
-        }.getOrDefault(false)
+        }
+        return wakePackageOnDisplay(packageName, activityName, 0, multipleTask = false)
     }
 
     @SuppressLint("PrivateApi")

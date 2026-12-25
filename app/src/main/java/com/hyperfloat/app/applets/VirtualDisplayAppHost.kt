@@ -51,8 +51,17 @@ class VirtualDisplayAppHost(
 
     @Volatile
     private var virtualDisplayId: Int = -1
+    @Volatile
+    private var frameRendered: Boolean = false
+    @Volatile
+    private var destroyed: Boolean = false
+    @Volatile
+    private var isZReordering: Boolean = false
+
     private var renderSurface: Surface? = null
     private var surfaceTextureRef: SurfaceTexture? = null
+    private var textureViewRef: TextureView? = null
+    private var loadingOverlayRef: View? = null
     private var currentMode: WindowMode = WindowMode.FLOATING
     private var isActivelyResizing: Boolean = false
 
@@ -90,6 +99,9 @@ class VirtualDisplayAppHost(
         return targetW to targetH
     }
 
+    private var watchdogWakeRunnable: Runnable? = null
+    private var watchdogRetryRunnable: Runnable? = null
+
     private fun setupVirtualDisplayTexture() {
         val textureView = TextureView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -100,9 +112,58 @@ class VirtualDisplayAppHost(
             isClickable = true
             isFocusable = false
         }
+        textureViewRef = textureView
+
+        // Subtle loading + manual reload button shown ONLY until the very first frame renders!
+        val statusText = TextView(context).apply {
+            text = "Memuat ${target.displayName}..."
+            textSize = 12.5f
+            setTextColor(if (darkTheme) Color.argb(190, 230, 236, 248) else Color.argb(190, 30, 34, 44))
+            gravity = Gravity.CENTER
+            isClickable = false
+        }
+        val retryBtn = TextView(context).apply {
+            text = "Muat Ulang"
+            textSize = 12f
+            paint.isFakeBoldText = true
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            background = createGlassDrawable(Color.parseColor("#0D84FF"), 0, 0, context.dp(14f))
+            setPadding(context.dpInt(16f), context.dpInt(8f), context.dpInt(16f), context.dpInt(8f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = context.dpInt(12f) }
+            setOnClickListener {
+                visibility = View.GONE
+                statusText.text = "Membuka ulang ${target.displayName}..."
+                val id = virtualDisplayId
+                if (id >= 0 && !destroyed) {
+                    ipcExecutor.execute { forceWakeAppOnDisplay(id) }
+                    scheduleRetryButtonWatchdog(id, statusText, this)
+                }
+            }
+        }
+        val loadingBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = false
+            isFocusable = false
+            addView(statusText)
+            addView(retryBtn)
+        }
+        loadingOverlayRef = loadingBox
 
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                // If we already have a live VirtualDisplay from before a Z-order bringToFront, re-attach it!
+                val existingSt = surfaceTextureRef
+                if (virtualDisplayId >= 0 && existingSt != null && existingSt !== st) {
+                    runCatching { textureView.setSurfaceTexture(existingSt) }
+                    return
+                }
+
                 surfaceTextureRef = st
                 val (w, h) = computeVirtualResolution(width, height)
                 vdWidth = w
@@ -113,14 +174,15 @@ class VirtualDisplayAppHost(
                 renderSurface = surface
 
                 ipcExecutor.execute {
-                    // Wait briefly if RootService / Shizuku is still finishing its cold bind
                     var service = PrivilegedBridge.getDisplayService()
                     var tries = 0
-                    while (service == null && tries < 25) {
+                    while (service == null && tries < 25 && !destroyed) {
                         runCatching { Thread.sleep(100L) }
                         service = PrivilegedBridge.getDisplayService()
                         tries++
                     }
+
+                    if (destroyed) return@execute
 
                     if (service != null) {
                         val id = runCatching {
@@ -135,6 +197,7 @@ class VirtualDisplayAppHost(
 
                         if (id >= 0) {
                             virtualDisplayId = id
+                            frameRendered = false
                             runCatching {
                                 service.launchOrMoveTaskToDisplay(
                                     target.packageName,
@@ -143,30 +206,61 @@ class VirtualDisplayAppHost(
                                     id
                                 )
                             }
+
+                            // Non-blocking frame watchdogs on main thread (never stall touch/resize on ipcExecutor!)
+                            root.post {
+                                if (destroyed || virtualDisplayId != id || frameRendered) return@post
+
+                                // Watchdog #1 (950ms): if still 0 frames, force-launch a fresh task instance on displayId
+                                watchdogWakeRunnable?.let { root.removeCallbacks(it) }
+                                val wakeRun = Runnable {
+                                    if (!frameRendered && !destroyed && virtualDisplayId == id) {
+                                        ipcExecutor.execute { forceWakeAppOnDisplay(id) }
+                                    }
+                                }
+                                watchdogWakeRunnable = wakeRun
+                                root.postDelayed(wakeRun, 950L)
+
+                                // Watchdog #2 (2300ms): if still 0 frames, reveal 1-tap Reload button
+                                scheduleRetryButtonWatchdog(id, statusText, retryBtn, delayMs = 2300L)
+                            }
                             return@execute
                         }
                     }
 
                     root.post {
-                        root.removeAllViews()
-                        setupFallbackFreeformCard()
+                        if (!destroyed) {
+                            root.removeAllViews()
+                            setupFallbackFreeformCard()
+                        }
                     }
                 }
             }
 
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
                 surfaceTextureRef = st
-                // Keep exact buffer size so GPU bilinear scaling is instant (0ms delay!) during drag & mini mode.
                 st.setDefaultBufferSize(vdWidth, vdHeight)
             }
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                // Keep SurfaceTexture & VirtualDisplay alive during Z-order bringToFront()!
+                if (isZReordering && virtualDisplayId >= 0) {
+                    return false
+                }
                 surfaceTextureRef = null
                 releaseVirtualDisplay()
                 return true
             }
 
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                if (!frameRendered) {
+                    frameRendered = true
+                    root.post {
+                        cancelWatchdogs()
+                        loadingOverlayRef?.visibility = View.GONE
+                    }
+                }
+            }
         }
 
         // Forward touches mapped accurately to VirtualDisplay with deviceId=0 and SOURCE_TOUCHSCREEN
@@ -223,6 +317,63 @@ class VirtualDisplayAppHost(
         }
 
         root.addView(textureView)
+        root.addView(
+            loadingBox,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    private fun scheduleRetryButtonWatchdog(
+        displayId: Int,
+        statusText: TextView,
+        retryBtn: TextView,
+        delayMs: Long = 1600L
+    ) {
+        watchdogRetryRunnable?.let { root.removeCallbacks(it) }
+        val retryRun = Runnable {
+            if (!frameRendered && !destroyed && virtualDisplayId == displayId) {
+                statusText.text = "${target.displayName} belum merespons"
+                retryBtn.visibility = View.VISIBLE
+            }
+        }
+        watchdogRetryRunnable = retryRun
+        root.postDelayed(retryRun, delayMs)
+    }
+
+    private fun cancelWatchdogs() {
+        watchdogWakeRunnable?.let { root.removeCallbacks(it) }
+        watchdogRetryRunnable?.let { root.removeCallbacks(it) }
+        watchdogWakeRunnable = null
+        watchdogRetryRunnable = null
+    }
+
+    private fun forceWakeAppOnDisplay(displayId: Int) {
+        val svc = PrivilegedBridge.getDisplayService() ?: return
+        runCatching {
+            val comp = svc.runShellCommand(
+                "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${target.packageName} | tail -n 1"
+            ).trim()
+            if (comp.contains("/")) {
+                svc.runShellCommand(
+                    "am start --display $displayId --windowingMode 1 --activity-new-task --activity-multiple-task -n $comp"
+                )
+            } else {
+                svc.runShellCommand(
+                    "am start --display $displayId --windowingMode 1 --activity-new-task --activity-multiple-task -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${target.packageName}"
+                )
+            }
+        }
+    }
+
+    override fun onBeforeZReorder() {
+        isZReordering = true
+    }
+
+    override fun onAfterZReorder() {
+        isZReordering = false
     }
 
     private fun setupFallbackFreeformCard() {
@@ -423,6 +574,9 @@ class VirtualDisplayAppHost(
     }
 
     override fun onDestroy() {
+        destroyed = true
+        isZReordering = false
+        cancelWatchdogs()
         releaseVirtualDisplay()
         ipcExecutor.shutdown()
     }
@@ -431,8 +585,16 @@ class VirtualDisplayAppHost(
         val id = virtualDisplayId
         virtualDisplayId = -1
         if (id >= 0) {
-            ipcExecutor.execute {
-                runCatching { PrivilegedBridge.getDisplayService()?.releaseVirtualDisplay(id) }
+            if (!ipcExecutor.isShutdown) {
+                runCatching {
+                    ipcExecutor.execute {
+                        runCatching { PrivilegedBridge.getDisplayService()?.releaseVirtualDisplay(id) }
+                    }
+                }
+            } else {
+                Thread {
+                    runCatching { PrivilegedBridge.getDisplayService()?.releaseVirtualDisplay(id) }
+                }.start()
             }
         }
         renderSurface?.release()
