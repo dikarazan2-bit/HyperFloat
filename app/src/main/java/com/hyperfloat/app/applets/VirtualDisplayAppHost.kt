@@ -25,7 +25,7 @@ import com.hyperfloat.app.overlay.HyperFloatingWindow
 import com.hyperfloat.app.overlay.createGlassDrawable
 import com.hyperfloat.app.overlay.dp
 import com.hyperfloat.app.overlay.dpInt
-import com.hyperfloat.app.shizuku.ShizukuBridge
+import com.hyperfloat.app.root.PrivilegedBridge
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -67,7 +67,7 @@ class VirtualDisplayAppHost(
     override val supportsBackKey: Boolean get() = virtualDisplayId >= 0
 
     init {
-        if (ShizukuBridge.isReady()) {
+        if (PrivilegedBridge.isReady()) {
             setupVirtualDisplayTexture()
         } else {
             setupFallbackFreeformCard()
@@ -107,7 +107,7 @@ class VirtualDisplayAppHost(
                 renderSurface = surface
 
                 ipcExecutor.execute {
-                    val service = ShizukuBridge.displayService
+                    val service = PrivilegedBridge.getDisplayService()
                     if (service != null) {
                         val id = runCatching {
                             service.createVirtualDisplay(
@@ -152,7 +152,7 @@ class VirtualDisplayAppHost(
         // Forward touches mapped accurately to VirtualDisplay with deviceId=0 and SOURCE_TOUCHSCREEN
         textureView.setOnTouchListener { v, event ->
             val id = virtualDisplayId
-            val service = ShizukuBridge.displayService
+            val service = PrivilegedBridge.getDisplayService()
             if (id >= 0 && service != null && v.width > 0 && v.height > 0) {
                 val scaleX = vdWidth.toFloat() / v.width.toFloat()
                 val scaleY = vdHeight.toFloat() / v.height.toFloat()
@@ -246,7 +246,7 @@ class VirtualDisplayAppHost(
 
         col.addView(
             TextView(context).apply {
-                text = "Aktifkan Shizuku untuk menjalankan ${target.displayName} secara langsung di dalam jendela HyperOS ini (VirtualDisplay), atau luncurkan via Freeform Android."
+                text = "Izinkan Root (Prioritas #1) atau Shizuku untuk menjalankan ${target.displayName} secara langsung di jendela HyperOS ini."
                 textSize = 12f
                 setTextColor(textSecondary)
                 gravity = Gravity.CENTER
@@ -259,26 +259,27 @@ class VirtualDisplayAppHost(
 
         col.addView(
             createHyperButton(
-                label = "Buka di Freeform Android",
+                label = "Hubungkan Root (Prioritas #1)",
                 bgColor = Color.parseColor("#0D84FF"),
                 fgColor = Color.WHITE
             ) {
-                launchInNativeFreeform()
+                PrivilegedBridge.requestRoot(context)
+                Toast.makeText(
+                    context,
+                    "Meminta akses Root (Magisk / KernelSU / APatch)...",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         )
 
         col.addView(
             createHyperButton(
-                label = "Hubungkan Shizuku",
+                label = "Hubungkan Shizuku / Freeform",
                 bgColor = if (darkTheme) Color.argb(38, 255, 255, 255) else Color.argb(22, 0, 0, 0),
                 fgColor = textPrimary
             ) {
-                ShizukuBridge.requestPermission()
-                Toast.makeText(
-                    context,
-                    "Buka aplikasi Shizuku lalu izinkan HyperFloat untuk mode VirtualDisplay penuh.",
-                    Toast.LENGTH_SHORT
-                ).show()
+                PrivilegedBridge.requestShizuku()
+                launchInNativeFreeform()
             }.apply {
                 (layoutParams as LinearLayout.LayoutParams).topMargin = context.dpInt(8f)
             }
@@ -351,14 +352,13 @@ class VirtualDisplayAppHost(
         if (id >= 0 && widthPx > 220 && heightPx > 220) {
             val contentH = (heightPx - context.dpInt(44f)).coerceAtLeast(220)
             val (newW, newH) = computeVirtualResolution(widthPx, contentH)
-            // Only resize VirtualDisplay once after user releases finger, if aspect ratio changed meaningfully
             if (abs(newW - vdWidth) >= 48 || abs(newH - vdHeight) >= 48) {
                 vdWidth = newW
                 vdHeight = newH
                 surfaceTextureRef?.setDefaultBufferSize(vdWidth, vdHeight)
                 ipcExecutor.execute {
                     runCatching {
-                        ShizukuBridge.displayService?.resizeVirtualDisplay(id, newW, newH, vdDpi)
+                        PrivilegedBridge.getDisplayService()?.resizeVirtualDisplay(id, newW, newH, vdDpi)
                     }
                 }
             }
@@ -375,7 +375,7 @@ class VirtualDisplayAppHost(
         if (id >= 0) {
             ipcExecutor.execute {
                 runCatching {
-                    ShizukuBridge.displayService?.injectKeyEvent(id, KeyEvent.KEYCODE_BACK)
+                    PrivilegedBridge.getDisplayService()?.injectKeyEvent(id, KeyEvent.KEYCODE_BACK)
                 }
             }
         }
@@ -383,7 +383,7 @@ class VirtualDisplayAppHost(
 
     override fun onMaximizeRequested(): Boolean {
         val id = virtualDisplayId
-        val service = ShizukuBridge.displayService
+        val service = PrivilegedBridge.getDisplayService()
         if (id >= 0 && service != null) {
             ipcExecutor.execute {
                 runCatching {
@@ -412,7 +412,7 @@ class VirtualDisplayAppHost(
         virtualDisplayId = -1
         if (id >= 0) {
             ipcExecutor.execute {
-                runCatching { ShizukuBridge.displayService?.releaseVirtualDisplay(id) }
+                runCatching { PrivilegedBridge.getDisplayService()?.releaseVirtualDisplay(id) }
             }
         }
         renderSurface?.release()

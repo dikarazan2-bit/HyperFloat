@@ -67,6 +67,11 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Privileged RootService (libsu) for Root-priority VirtualDisplay & Touch Injection -->
+        <service
+            android:name=".root.HyperRootDisplayService"
+            android:exported="false" />
+
         <!-- Shizuku Provider for automatic binder discovery -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

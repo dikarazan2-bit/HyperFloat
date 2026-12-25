@@ -81,14 +81,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hyperfloat.app.model.AppletType
+import com.hyperfloat.app.model.BackendMode
 import com.hyperfloat.app.model.HyperPrefs
 import com.hyperfloat.app.model.HyperPrefsStore
 import com.hyperfloat.app.model.InstalledAppInfo
 import com.hyperfloat.app.model.SidebarSide
 import com.hyperfloat.app.model.SpringPreset
+import com.hyperfloat.app.root.ActiveBackend
+import com.hyperfloat.app.root.PrivilegedBridge
+import com.hyperfloat.app.root.PrivilegedState
+import com.hyperfloat.app.root.RootStatus
 import com.hyperfloat.app.service.HyperAccessibilityService
 import com.hyperfloat.app.service.HyperOverlayService
-import com.hyperfloat.app.shizuku.ShizukuBridge
 import com.hyperfloat.app.shizuku.ShizukuStatus
 import com.hyperfloat.app.ui.theme.HyperBlue
 import com.hyperfloat.app.ui.theme.HyperGreen
@@ -106,7 +110,7 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
     val prefs by prefsStore.state.collectAsState()
     val serviceRunning by HyperOverlayService.isRunning.collectAsState()
     val activeWindows by HyperOverlayService.activeWindows.collectAsState()
-    val shizukuStatus by ShizukuBridge.status.collectAsState()
+    val privilegedState by PrivilegedBridge.state.collectAsState()
 
     var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAccessibility by remember { mutableStateOf(HyperAccessibilityService.isEnabled()) }
@@ -126,7 +130,7 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
                 hasOverlayPerm = Settings.canDrawOverlays(context)
                 hasAccessibility = HyperAccessibilityService.isEnabled()
                 hasNotifPerm = checkNotifPermission(context)
-                ShizukuBridge.refreshStatus()
+                PrivilegedBridge.refresh(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -175,7 +179,12 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
                 hasOverlayPerm = hasOverlayPerm,
                 hasAccessibility = hasAccessibility,
                 hasNotifPerm = hasNotifPerm,
-                shizukuStatus = shizukuStatus,
+                backendMode = prefs.backendMode,
+                privilegedState = privilegedState,
+                onSelectBackendMode = { mode ->
+                    updatePrefs { it.copy(backendMode = mode) }
+                    PrivilegedBridge.setBackendMode(context, mode)
+                },
                 onToggleService = { enable ->
                     if (enable) {
                         if (!Settings.canDrawOverlays(context)) {
@@ -196,7 +205,8 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
                 },
                 onCloseAllWindows = { HyperOverlayService.closeAllWindows(context) },
                 onRequestOverlay = { openOverlaySettings(context) },
-                onRequestShizuku = { ShizukuBridge.requestPermission() },
+                onRequestRoot = { PrivilegedBridge.requestRoot(context) },
+                onRequestShizuku = { PrivilegedBridge.requestShizuku() },
                 onRequestAccessibility = {
                     runCatching {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -252,11 +262,14 @@ private fun HomeTab(
     hasOverlayPerm: Boolean,
     hasAccessibility: Boolean,
     hasNotifPerm: Boolean,
-    shizukuStatus: ShizukuStatus,
+    backendMode: BackendMode,
+    privilegedState: PrivilegedState,
+    onSelectBackendMode: (BackendMode) -> Unit,
     onToggleService: (Boolean) -> Unit,
     onLaunchApplet: (AppletType) -> Unit,
     onCloseAllWindows: () -> Unit,
     onRequestOverlay: () -> Unit,
+    onRequestRoot: () -> Unit,
     onRequestShizuku: () -> Unit,
     onRequestAccessibility: () -> Unit,
     onRequestNotif: () -> Unit
@@ -275,9 +288,10 @@ private fun HomeTab(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "HyperOS 2.0 Floating Window Engine",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "HyperOS 2.0 Floating Window • ${privilegedState.activeBackend.label}",
+                    fontSize = 13.5.sp,
+                    color = if (privilegedState.activeBackend == ActiveBackend.ROOT) HyperGreen
+                    else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -346,7 +360,7 @@ private fun HomeTab(
 
         // Instant Playground — Test HyperOS Floating Windows Immediately!
         item {
-            SectionTitle("Coba Langsung (Instan Tanpa Shizuku)")
+            SectionTitle("Coba Langsung (Instan Tanpa Root/Shizuku)")
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -376,6 +390,33 @@ private fun HomeTab(
             }
         }
 
+        // Backend Priority Selector (Root > Shizuku)
+        item {
+            SectionTitle("Mode Engine VirtualDisplay (Prioritas Root > Shizuku)")
+            Spacer(modifier = Modifier.height(8.dp))
+            HyperCard {
+                Text(
+                    text = backendMode.label,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BackendMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = backendMode == mode,
+                            onClick = { onSelectBackendMode(mode) },
+                            label = { Text(mode.shortLabel, fontSize = 12.5.sp) }
+                        )
+                    }
+                }
+            }
+        }
+
         // Permissions & VirtualDisplay Engine Checklist
         item {
             SectionTitle("Izin & Engine Sistem")
@@ -390,10 +431,22 @@ private fun HomeTab(
                 )
                 HyperDivider()
                 PermissionRow(
-                    title = "Shizuku VirtualDisplay (Semua Aplikasi)",
-                    subtitle = shizukuStatus.label,
-                    granted = shizukuStatus == ShizukuStatus.CONNECTED,
-                    actionLabel = if (shizukuStatus == ShizukuStatus.CONNECTED) "Terhubung" else "Hubungkan",
+                    title = "Root Engine (Prioritas #1)",
+                    subtitle = privilegedState.rootStatus.label,
+                    granted = privilegedState.rootStatus == RootStatus.CONNECTED,
+                    actionLabel = if (privilegedState.rootStatus == RootStatus.CONNECTED) "Aktif" else "Minta Root",
+                    onClick = onRequestRoot
+                )
+                HyperDivider()
+                PermissionRow(
+                    title = "Shizuku Engine (Cadangan #2)",
+                    subtitle = if (privilegedState.activeBackend == ActiveBackend.ROOT) {
+                        "Tidak diperlukan saat Root aktif (${privilegedState.shizukuStatus.label})"
+                    } else {
+                        privilegedState.shizukuStatus.label
+                    },
+                    granted = privilegedState.shizukuStatus == ShizukuStatus.CONNECTED,
+                    actionLabel = if (privilegedState.shizukuStatus == ShizukuStatus.CONNECTED) "Terhubung" else "Hubungkan",
                     onClick = onRequestShizuku
                 )
                 HyperDivider()

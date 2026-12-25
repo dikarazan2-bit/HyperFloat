@@ -64,9 +64,12 @@ class HyperSmartSidebar(
         context.dpInt(80f),
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT
-    )
+    ).apply {
+        applyCutoutFullscreen(this)
+    }
 
     private val panelRoot = FrameLayout(context)
     private val panelParams = WindowManager.LayoutParams(
@@ -74,9 +77,12 @@ class HyperSmartSidebar(
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
         PixelFormat.TRANSLUCENT
-    )
+    ).apply {
+        applyCutoutFullscreen(this)
+    }
 
     init {
         buildHandleView()

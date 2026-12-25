@@ -67,6 +67,12 @@ data class InstalledAppInfo(
     val label: String
 )
 
+enum class BackendMode(val label: String, val shortLabel: String) {
+    AUTO_ROOT_FIRST("Otomatis (Prioritas Root > Shizuku)", "Auto (Root)"),
+    ROOT_ONLY("Root Saja (Magisk / KernelSU / APatch)", "Root"),
+    SHIZUKU_ONLY("Shizuku Saja", "Shizuku")
+}
+
 data class HyperPrefs(
     val sidebarEnabled: Boolean = true,
     val sidebarSide: SidebarSide = SidebarSide.RIGHT,
@@ -79,6 +85,7 @@ data class HyperPrefs(
     val springPreset: SpringPreset = SpringPreset.SNAPPY,
     val hapticsEnabled: Boolean = true,
     val darkChrome: Boolean = true,
+    val backendMode: BackendMode = BackendMode.AUTO_ROOT_FIRST,
     val pinnedPackages: List<String> = emptyList()
 )
 
@@ -100,6 +107,10 @@ class HyperPrefsStore(context: Context) {
             SpringPreset.valueOf(prefs.getString(KEY_SPRING_PRESET, SpringPreset.SNAPPY.name)!!)
         }.getOrDefault(SpringPreset.SNAPPY)
 
+        val backend = runCatching {
+            BackendMode.valueOf(prefs.getString(KEY_BACKEND_MODE, BackendMode.AUTO_ROOT_FIRST.name)!!)
+        }.getOrDefault(BackendMode.AUTO_ROOT_FIRST)
+
         val pinnedRaw = prefs.getString(KEY_PINNED_PACKAGES, "") ?: ""
         val pinned = pinnedRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
@@ -115,6 +126,7 @@ class HyperPrefsStore(context: Context) {
             springPreset = spring,
             hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
             darkChrome = prefs.getBoolean(KEY_DARK_CHROME, true),
+            backendMode = backend,
             pinnedPackages = pinned
         )
     }
@@ -134,6 +146,7 @@ class HyperPrefsStore(context: Context) {
             .putString(KEY_SPRING_PRESET, next.springPreset.name)
             .putBoolean(KEY_HAPTICS, next.hapticsEnabled)
             .putBoolean(KEY_DARK_CHROME, next.darkChrome)
+            .putString(KEY_BACKEND_MODE, next.backendMode.name)
             .putString(KEY_PINNED_PACKAGES, next.pinnedPackages.joinToString(","))
             .apply()
     }
@@ -151,6 +164,7 @@ class HyperPrefsStore(context: Context) {
         private const val KEY_SPRING_PRESET = "spring_preset"
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_DARK_CHROME = "dark_chrome"
+        private const val KEY_BACKEND_MODE = "backend_mode"
         private const val KEY_PINNED_PACKAGES = "pinned_packages"
     }
 }

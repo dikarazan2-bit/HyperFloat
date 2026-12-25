@@ -39,7 +39,7 @@ class HyperDropZoneOverlay(
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = context.dp(13f)
+            textSize = context.dp(11.5f)
             textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
@@ -51,28 +51,42 @@ class HyperDropZoneOverlay(
             color = Color.WHITE
         }
         private val tempRect = RectF()
+        private val drawRect = RectF()
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             when (val cue = currentCue) {
                 Cue.None -> return
                 is Cue.GhostRect -> {
-                    val r = context.dp(26f)
+                    val edgePad = context.dp(4f)
+                    drawRect.set(
+                        cue.rect.left.safeCoerceIn(edgePad, width - edgePad),
+                        cue.rect.top.safeCoerceIn(edgePad, height - edgePad),
+                        cue.rect.right.safeCoerceIn(edgePad, width - edgePad),
+                        cue.rect.bottom.safeCoerceIn(edgePad, height - edgePad)
+                    )
+                    val r = context.dp(22f)
                     fillPaint.color = Color.argb(66, Color.red(cue.accentColor), Color.green(cue.accentColor), Color.blue(cue.accentColor))
-                    strokePaint.color = Color.argb(220, 255, 255, 255)
-                    canvas.drawRoundRect(cue.rect, r, r, fillPaint)
-                    canvas.drawRoundRect(cue.rect, r, r, strokePaint)
+                    strokePaint.color = Color.argb(225, 255, 255, 255)
+                    canvas.drawRoundRect(drawRect, r, r, fillPaint)
+                    canvas.drawRoundRect(drawRect, r, r, strokePaint)
 
                     if (cue.label.isNotEmpty()) {
-                        val cx = cue.rect.centerX()
-                        val cy = cue.rect.centerY()
+                        val cx = drawRect.centerX()
+                        val cy = drawRect.centerY()
                         val textW = textPaint.measureText(cue.label)
-                        val padH = context.dp(14f)
-                        val padV = context.dp(8f)
-                        tempRect.set(cx - textW / 2f - padH, cy - context.dp(14f) - padV / 2f, cx + textW / 2f + padH, cy + context.dp(10f) + padV / 2f)
-                        pillPaint.color = Color.argb(195, 22, 24, 30)
-                        canvas.drawRoundRect(tempRect, context.dp(18f), context.dp(18f), pillPaint)
-                        canvas.drawText(cue.label, cx, cy + context.dp(3f), textPaint)
+                        val padH = context.dp(10f)
+                        val pillHalfW = (textW / 2f + padH).coerceAtMost((drawRect.width() / 2f - context.dp(4f)).coerceAtLeast(context.dp(26f)))
+                        val clampedCx = cx.safeCoerceIn(pillHalfW + edgePad, width - pillHalfW - edgePad)
+                        tempRect.set(
+                            clampedCx - pillHalfW,
+                            cy - context.dp(13f),
+                            clampedCx + pillHalfW,
+                            cy + context.dp(13f)
+                        )
+                        pillPaint.color = Color.argb(205, 20, 22, 28)
+                        canvas.drawRoundRect(tempRect, context.dp(13f), context.dp(13f), pillPaint)
+                        canvas.drawText(cue.label, clampedCx, cy + context.dp(4f), textPaint)
                     }
                 }
                 is Cue.MiniTrash -> {
@@ -120,6 +134,7 @@ class HyperDropZoneOverlay(
         PixelFormat.TRANSLUCENT
     ).apply {
         gravity = Gravity.TOP or Gravity.START
+        applyCutoutFullscreen(this)
     }
 
     fun show(cue: Cue) {

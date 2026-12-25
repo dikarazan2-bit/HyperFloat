@@ -28,6 +28,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
 
     private val displays = ConcurrentHashMap<Int, VirtualDisplay>()
     private var serviceContext: Context? = null
+    private var exitProcessOnDestroy: Boolean = true
 
     @Volatile
     private var cachedInjectorTarget: Any? = null
@@ -43,6 +44,13 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     @Keep
     constructor(context: Context) {
         this.serviceContext = context
+        initHiddenApi()
+    }
+
+    @Keep
+    constructor(context: Context, exitProcessOnDestroy: Boolean) {
+        this.serviceContext = context
+        this.exitProcessOnDestroy = exitProcessOnDestroy
         initHiddenApi()
     }
 
@@ -63,10 +71,16 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         }.getOrNull().also { serviceContext = it }
     }
 
-    override fun destroy() {
+    fun releaseAll() {
         displays.values.forEach { vd -> runCatching { vd.release() } }
         displays.clear()
-        kotlin.system.exitProcess(0)
+    }
+
+    override fun destroy() {
+        releaseAll()
+        if (exitProcessOnDestroy) {
+            kotlin.system.exitProcess(0)
+        }
     }
 
     override fun createVirtualDisplay(

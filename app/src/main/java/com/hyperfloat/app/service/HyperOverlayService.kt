@@ -21,7 +21,7 @@ import com.hyperfloat.app.model.LaunchTarget
 import com.hyperfloat.app.overlay.ActiveWindowSummary
 import com.hyperfloat.app.overlay.HyperSmartSidebar
 import com.hyperfloat.app.overlay.HyperWindowManager
-import com.hyperfloat.app.shizuku.ShizukuBridge
+import com.hyperfloat.app.root.PrivilegedBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,9 +46,9 @@ class HyperOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ShizukuBridge.init()
-
         prefsStore = HyperPrefsStore(this)
+        PrivilegedBridge.init(this, prefsStore.current.backendMode)
+
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         hyperWindowManager = HyperWindowManager(this, windowManager, prefsStore.current)
@@ -69,6 +69,7 @@ class HyperOverlayService : Service() {
 
         scope.launch {
             prefsStore.state.collect { prefs ->
+                PrivilegedBridge.setBackendMode(this@HyperOverlayService, prefs.backendMode)
                 hyperWindowManager.updatePrefs(prefs)
                 if (Settings.canDrawOverlays(this@HyperOverlayService)) {
                     smartSidebar.updatePrefs(prefs)
@@ -112,6 +113,7 @@ class HyperOverlayService : Service() {
             }
             ACTION_REFRESH_PREFS -> {
                 val latest = HyperPrefsStore(this).current
+                PrivilegedBridge.setBackendMode(this, latest.backendMode)
                 hyperWindowManager.updatePrefs(latest)
                 if (Settings.canDrawOverlays(this)) {
                     smartSidebar.updatePrefs(latest)

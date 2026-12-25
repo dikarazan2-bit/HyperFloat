@@ -67,7 +67,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Shizuku + HiddenApiBypass for true third-party app VirtualDisplay rendering
+    // Root (Magisk / KernelSU / APatch / SukiSU) — Priority #1 backend
+    implementation("com.github.topjohnwu.libsu:core:6.0.0")
+    implementation("com.github.topjohnwu.libsu:service:6.0.0")
+
+    // Shizuku + HiddenApiBypass — Priority #2 fallback backend
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")

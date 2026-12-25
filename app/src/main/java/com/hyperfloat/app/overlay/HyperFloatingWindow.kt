@@ -91,11 +91,13 @@ class HyperFloatingWindow(
         0,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
         PixelFormat.TRANSLUCENT
     ).apply {
         gravity = Gravity.TOP or Gravity.START
+        applyCutoutFullscreen(this)
     }
 
     // Root container clipped cleanly to HyperOS squircle radius (or edge-dock curve)
@@ -1336,28 +1338,35 @@ class HyperFloatingWindow(
     }
 
     private fun computeMiniBounds(corner: MiniCorner): RectF {
+        val safe = windowManager.safeUsableBounds(context)
         val sw = screenWidth().toFloat()
         val sh = screenHeight().toFloat()
         val isLandscapeScreen = sw > sh
-        // Match the floating window's exact aspect ratio so the miniature live preview has zero distortion
+
         val floatAspect = if (savedFloatW > 0 && savedFloatH > 0) {
             (savedFloatH.toFloat() / savedFloatW.toFloat()).coerceIn(1.45f, 1.85f)
         } else {
             1.65f
         }
-        val miniH = context.dp(if (isLandscapeScreen) 152f else 174f)
+        val miniH = context.dp(if (isLandscapeScreen) 148f else 174f)
         val miniW = (miniH / floatAspect).coerceAtLeast(context.dp(82f))
+
         val marginX = context.dp(14f)
-        val marginTop = context.dp(if (isLandscapeScreen) 16f else 56f)
-        val marginBottom = context.dp(if (isLandscapeScreen) 20f else 96f)
+        val marginTop = context.dp(if (isLandscapeScreen) 14f else 48f)
+        val marginBottom = context.dp(if (isLandscapeScreen) 18f else 88f)
+
+        val safeLeft = safe.left.toFloat() + marginX
+        val safeRight = (safe.right.toFloat() - miniW - marginX).coerceAtLeast(safeLeft)
+        val safeTop = safe.top.toFloat() + marginTop
+        val safeBottom = (safe.bottom.toFloat() - miniH - marginBottom).coerceAtLeast(safeTop)
 
         val left = when (corner) {
-            MiniCorner.TOP_LEFT, MiniCorner.BOTTOM_LEFT -> marginX
-            MiniCorner.TOP_RIGHT, MiniCorner.BOTTOM_RIGHT -> (sw - miniW - marginX).coerceAtLeast(marginX)
+            MiniCorner.TOP_LEFT, MiniCorner.BOTTOM_LEFT -> safeLeft
+            MiniCorner.TOP_RIGHT, MiniCorner.BOTTOM_RIGHT -> safeRight
         }
         val top = when (corner) {
-            MiniCorner.TOP_LEFT, MiniCorner.TOP_RIGHT -> marginTop
-            MiniCorner.BOTTOM_LEFT, MiniCorner.BOTTOM_RIGHT -> (sh - miniH - marginBottom).coerceAtLeast(marginTop)
+            MiniCorner.TOP_LEFT, MiniCorner.TOP_RIGHT -> safeTop
+            MiniCorner.BOTTOM_LEFT, MiniCorner.BOTTOM_RIGHT -> safeBottom
         }
         return RectF(left, top, left + miniW, top + miniH)
     }

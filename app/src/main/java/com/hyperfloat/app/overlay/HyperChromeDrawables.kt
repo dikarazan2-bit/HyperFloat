@@ -30,6 +30,39 @@ fun WindowManager.screenSizePx(context: Context): Pair<Int, Int> {
     }
 }
 
+/**
+ * Returns the cutout-safe usable screen rectangle in full display coordinates.
+ * Ensures Mini Windows and Floating Windows never clip off the right edge or sit under camera cutouts in Landscape.
+ */
+fun WindowManager.safeUsableBounds(context: Context): android.graphics.Rect {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val metrics = currentWindowMetrics
+        val b = metrics.bounds
+        val cutout = metrics.windowInsets.displayCutout
+        val insetL = cutout?.safeInsetLeft ?: 0
+        val insetT = cutout?.safeInsetTop ?: 0
+        val insetR = cutout?.safeInsetRight ?: 0
+        val insetB = cutout?.safeInsetBottom ?: 0
+        android.graphics.Rect(
+            b.left + insetL,
+            b.top + insetT,
+            (b.right - insetR).coerceAtLeast(b.left + insetL + 100),
+            (b.bottom - insetB).coerceAtLeast(b.top + insetT + 100)
+        )
+    } else {
+        val (w, h) = screenSizePx(context)
+        android.graphics.Rect(0, 0, w, h)
+    }
+}
+
+fun applyCutoutFullscreen(params: WindowManager.LayoutParams) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    }
+}
+
 fun createGlassDrawable(
     fillColor: Int,
     strokeColor: Int,
