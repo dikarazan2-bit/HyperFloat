@@ -283,6 +283,59 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         m.invoke(instance, event, 0)
     }
 
+    override fun runShellCommand(command: String?): String {
+        if (command.isNullOrBlank()) return ""
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
+            proc.waitFor()
+            out.trim()
+        }.getOrDefault("")
+    }
+
+    override fun getTopPackageName(): String {
+        // Fast, reliable foreground package lookup across Android 10–16
+        return runCatching {
+            val cmd = "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 2"
+            val out = runShellCommand(cmd)
+            val match = Regex("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)/").find(out)
+            match?.groupValues?.getOrNull(1) ?: run {
+                val winOut = runShellCommand("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2")
+                Regex("([a-zA-Z0-9_]+(?:\\.[a-zA-Z0-9_]+)+)/").find(winOut)?.groupValues?.getOrNull(1) ?: ""
+            }
+        }.getOrDefault("")
+    }
+
+    @SuppressLint("PrivateApi")
+    override fun injectTouchAction(displayId: Int, action: Int, x: Float, y: Float, downTime: Long) {
+        runCatching {
+            val now = SystemClock.uptimeMillis()
+            val dt = if (downTime > 0L) downTime else now
+            val props = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                pressure = 1f
+                size = 1f
+            })
+            val ev = MotionEvent.obtain(
+                dt, now, action, 1, props, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
+            )
+            if (displayId > 0) {
+                val setDisplayId = InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+                setDisplayId.invoke(ev, displayId)
+            }
+            injectInputEvent(ev)
+            ev.recycle()
+        }.onFailure {
+            Log.e(TAG, "injectTouchAction failed", it)
+        }
+    }
+
     companion object {
         private const val TAG = "HyperDisplayUserService"
     }

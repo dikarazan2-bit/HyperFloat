@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -142,6 +143,8 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
         HyperOverlayService.notifyPrefsChanged(context)
     }
 
+    val gtPrefsStore = remember { com.hyperfloat.app.gameturbo.GameTurboPrefsStore(context) }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -158,14 +161,20 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Rounded.Apps, contentDescription = "Aplikasi") },
-                    label = { Text("Aplikasi") }
+                    icon = { Icon(Icons.Rounded.SportsEsports, contentDescription = "Game Turbo") },
+                    label = { Text("Turbo") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Rounded.Apps, contentDescription = "Aplikasi") },
+                    label = { Text("Aplikasi") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.Tune, contentDescription = "Gaya") },
-                    label = { Text("Gaya & Gestur") }
+                    label = { Text("Gaya") }
                 )
             }
         }
@@ -218,7 +227,11 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
                     }
                 }
             )
-            1 -> AppsTab(
+            1 -> GameTurboTab(
+                modifier = Modifier.padding(padding),
+                gtPrefsStore = gtPrefsStore
+            )
+            2 -> AppsTab(
                 modifier = Modifier.padding(padding),
                 pinnedPackages = prefs.pinnedPackages,
                 onTogglePin = { pkg ->
@@ -244,7 +257,7 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
                     }
                 }
             )
-            2 -> StyleAndGesturesTab(
+            3 -> StyleAndGesturesTab(
                 modifier = Modifier.padding(padding),
                 prefs = prefs,
                 onUpdatePrefs = updatePrefs

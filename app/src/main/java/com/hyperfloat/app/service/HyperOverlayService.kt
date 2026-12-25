@@ -9,12 +9,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.hyperfloat.app.MainActivity
 import com.hyperfloat.app.R
+import com.hyperfloat.app.gameturbo.ActiveGameSession
+import com.hyperfloat.app.gameturbo.GameSessionController
+import com.hyperfloat.app.gameturbo.GameTurboPrefsStore
+import com.hyperfloat.app.gameturbo.HyperGameTurboPanel
 import com.hyperfloat.app.model.AppletType
 import com.hyperfloat.app.model.HyperPrefsStore
 import com.hyperfloat.app.model.LaunchTarget
@@ -32,26 +38,41 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Persistent foreground service hosting the HyperOS Smart Sidebar and up to 2
- * live HyperOS Floating Windows across all Android screens.
+ * Persistent foreground service hosting:
+ * - HyperOS 2.0 Smart Sidebar & Multi-Floating Windows (up to 2)
+ * - HyperOS Game Turbo Engine (Auto-Detect Games, FPS HUD, Graph, Danmaku, Call Overlay, Crosshair, Key Mapper)
  */
 class HyperOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var prefsStore: HyperPrefsStore
+    private lateinit var gameTurboPrefsStore: GameTurboPrefsStore
     private lateinit var windowManager: WindowManager
     private lateinit var hyperWindowManager: HyperWindowManager
     private lateinit var smartSidebar: HyperSmartSidebar
+    private lateinit var gameSessionController: GameSessionController
+    private lateinit var gameTurboPanel: HyperGameTurboPanel
 
     override fun onCreate() {
         super.onCreate()
         prefsStore = HyperPrefsStore(this)
+        gameTurboPrefsStore = GameTurboPrefsStore(this)
         PrivilegedBridge.init(this, prefsStore.current.backendMode)
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
         hyperWindowManager = HyperWindowManager(this, windowManager, prefsStore.current)
+        gameSessionController = GameSessionController(this, windowManager, gameTurboPrefsStore, scope)
+
+        gameTurboPanel = HyperGameTurboPanel(
+            context = this,
+            windowManager = windowManager,
+            controller = gameSessionController,
+            getHyperPrefs = { prefsStore.current },
+            onLaunchFloatingTarget = { target -> hyperWindowManager.launch(target) },
+            onPanelClosed = { smartSidebar.restoreHandleVisibility() }
+        )
+
         smartSidebar = HyperSmartSidebar(
             context = this,
             windowManager = windowManager,
@@ -59,12 +80,22 @@ class HyperOverlayService : Service() {
             onLaunchTarget = { target -> hyperWindowManager.launch(target) },
             onPersistYFraction = { frac ->
                 prefsStore.update { it.copy(sidebarYFraction = frac) }
-            }
+            },
+            isGameSessionActive = { gameSessionController.activeSession.value != null },
+            onOpenGameTurboPanel = { gameTurboPanel.open(prefsStore.current.sidebarSide) }
         )
+
+        // Wire Key Mapper hardware key interception via AccessibilityService
+        HyperAccessibilityService.keyEventInterceptor = { event ->
+            gameSessionController.keyMapper.onHardwareKeyEvent(event)
+        }
 
         startForegroundCompat()
         if (Settings.canDrawOverlays(this)) {
             smartSidebar.showHandle()
+            gameSessionController.start { telemetry ->
+                gameTurboPanel.updateTelemetry(telemetry)
+            }
         }
 
         scope.launch {
@@ -80,6 +111,12 @@ class HyperOverlayService : Service() {
         scope.launch {
             hyperWindowManager.activeWindows.collect { list ->
                 _activeWindows.value = list
+            }
+        }
+
+        scope.launch {
+            gameSessionController.activeSession.collect { session ->
+                _activeGame.value = session
             }
         }
 
@@ -118,6 +155,14 @@ class HyperOverlayService : Service() {
                 if (Settings.canDrawOverlays(this)) {
                     smartSidebar.updatePrefs(latest)
                 }
+                gameTurboPrefsStore.reload()
+                gameSessionController.onPrefsUpdated()
+            }
+            ACTION_OPEN_GAME_TURBO -> {
+                if (Settings.canDrawOverlays(this)) {
+                    smartSidebar.closePanel()
+                    gameTurboPanel.open(prefsStore.current.sidebarSide)
+                }
             }
         }
         return START_STICKY
@@ -126,7 +171,11 @@ class HyperOverlayService : Service() {
     override fun onDestroy() {
         _isRunning.value = false
         _activeWindows.value = emptyList()
+        _activeGame.value = null
         if (activeInstance === this) activeInstance = null
+        HyperAccessibilityService.keyEventInterceptor = null
+        gameTurboPanel.close()
+        gameSessionController.stop()
         smartSidebar.hideAll()
         hyperWindowManager.closeAll()
         scope.cancel()
@@ -137,10 +186,10 @@ class HyperOverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         if (Settings.canDrawOverlays(this)) {
             smartSidebar.closePanel()
+            gameTurboPanel.close()
             smartSidebar.showHandle()
             hyperWindowManager.onScreenConfigurationChanged()
-            // Re-run once after Android finishes rotation animation so WindowMetrics is guaranteed settled
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            Handler(Looper.getMainLooper()).postDelayed({
                 if (Settings.canDrawOverlays(this)) {
                     smartSidebar.showHandle()
                     hyperWindowManager.onScreenConfigurationChanged()
@@ -201,6 +250,7 @@ class HyperOverlayService : Service() {
         const val ACTION_LAUNCH_APPLET = "com.hyperfloat.action.LAUNCH_APPLET"
         const val ACTION_CLOSE_ALL = "com.hyperfloat.action.CLOSE_ALL"
         const val ACTION_REFRESH_PREFS = "com.hyperfloat.action.REFRESH_PREFS"
+        const val ACTION_OPEN_GAME_TURBO = "com.hyperfloat.action.OPEN_GAME_TURBO"
 
         const val EXTRA_PACKAGE = "extra_package"
         const val EXTRA_ACTIVITY = "extra_activity"
@@ -215,6 +265,9 @@ class HyperOverlayService : Service() {
 
         private val _activeWindows = MutableStateFlow<List<ActiveWindowSummary>>(emptyList())
         val activeWindows: StateFlow<List<ActiveWindowSummary>> = _activeWindows.asStateFlow()
+
+        private val _activeGame = MutableStateFlow<ActiveGameSession?>(null)
+        val activeGame: StateFlow<ActiveGameSession?> = _activeGame.asStateFlow()
 
         fun startService(context: Context) {
             val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_START)
@@ -241,6 +294,11 @@ class HyperOverlayService : Service() {
                 putExtra(EXTRA_ACTIVITY, activityName)
                 putExtra(EXTRA_LABEL, label)
             }
+            context.startForegroundService(intent)
+        }
+
+        fun openGameTurboPanel(context: Context) {
+            val intent = Intent(context, HyperOverlayService::class.java).setAction(ACTION_OPEN_GAME_TURBO)
             context.startForegroundService(intent)
         }
 

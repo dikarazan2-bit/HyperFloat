@@ -45,7 +45,9 @@ class HyperSmartSidebar(
     private val windowManager: WindowManager,
     private var prefs: HyperPrefs,
     private val onLaunchTarget: (LaunchTarget) -> Unit,
-    private val onPersistYFraction: (Float) -> Unit
+    private val onPersistYFraction: (Float) -> Unit,
+    private val isGameSessionActive: () -> Boolean = { false },
+    private val onOpenGameTurboPanel: () -> Unit = {}
 ) {
     private var handleAttached = false
     private var panelAttached = false
@@ -214,6 +216,11 @@ class HyperSmartSidebar(
     }
 
     fun openPanel() {
+        if (isGameSessionActive()) {
+            handleRoot.visibility = View.INVISIBLE
+            onOpenGameTurboPanel()
+            return
+        }
         if (panelAttached) return
         HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.LIGHT_TICK)
 
@@ -272,6 +279,20 @@ class HyperSmartSidebar(
             }
         }
         list.addView(divider)
+
+        // Manual HyperOS Game Turbo quick shortcut
+        list.addView(
+            createQuickToolRow(
+                symbol = "🎮",
+                accentColor = Color.parseColor("#FF6A00"),
+                label = "Turbo",
+                dark = dark
+            ) {
+                closePanel()
+                handleRoot.visibility = View.INVISIBLE
+                onOpenGameTurboPanel()
+            }
+        )
 
         // 2. Built-in Instant Floating Applets (clean subtle tinted icons)
         val appletMeta = listOf(
@@ -369,6 +390,10 @@ class HyperSmartSidebar(
             runCatching { windowManager.removeViewImmediate(panelRoot) }
             panelAttached = false
         }
+        restoreHandleVisibility()
+    }
+
+    fun restoreHandleVisibility() {
         if (handleAttached) {
             handleRoot.visibility = View.VISIBLE
             wakeHandleAndScheduleFade()

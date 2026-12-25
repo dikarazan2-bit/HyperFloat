@@ -2,12 +2,14 @@ package com.hyperfloat.app.service
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Build
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import java.lang.ref.WeakReference
 
 /**
- * Optional AccessibilityService enabling real Android Split Screen toggling
- * when triggered from the HyperOS 2.0 3-dot capsule action menu.
+ * Optional AccessibilityService enabling:
+ * - Real Android Split Screen toggling from the HyperOS 2.0 3-dot capsule
+ * - Hardware key interception (VOL+/VOL-) for the Game Turbo Key Mapper
  */
 class HyperAccessibilityService : AccessibilityService() {
 
@@ -19,6 +21,14 @@ class HyperAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
+
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event != null) {
+            val handled = keyEventInterceptor?.invoke(event) ?: false
+            if (handled) return true
+        }
+        return super.onKeyEvent(event)
+    }
 
     override fun onDestroy() {
         if (instanceRef?.get() === this) {
@@ -46,6 +56,9 @@ class HyperAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile
         private var instanceRef: WeakReference<HyperAccessibilityService>? = null
+
+        @Volatile
+        var keyEventInterceptor: ((KeyEvent) -> Boolean)? = null
 
         val instance: HyperAccessibilityService?
             get() = instanceRef?.get()

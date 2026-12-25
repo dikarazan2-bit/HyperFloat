@@ -12,4 +12,9 @@ interface IHyperDisplayService {
     boolean moveAppToDefaultDisplay(String packageName, String activityName);
     void injectMotionEvent(int displayId, in MotionEvent event);
     void injectKeyEvent(int displayId, int keyCode);
+
+    // Game Turbo privileged extensions (Root UID 0 > Shizuku UID 2000)
+    String runShellCommand(String command);
+    String getTopPackageName();
+    void injectTouchAction(int displayId, int action, float x, float y, long downTime);
 }

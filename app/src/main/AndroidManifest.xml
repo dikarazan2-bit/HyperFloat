@@ -2,24 +2,34 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Overlay floating window permission -->
+    <!-- Overlay floating window & Game Turbo HUD permission -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Foreground service for persistent Smart Sidebar & Floating Windows -->
+    <!-- Foreground service for persistent Smart Sidebar, Floating Windows & Game Turbo -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Installed app discovery for Smart Sidebar & launcher -->
+    <!-- Installed app & game discovery -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
-    <!-- Built-in mini browser applet -->
+    <!-- Built-in mini browser & Game Turbo network latency ping -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Haptic feedback for HyperOS spring snap ticks -->
+    <!-- Haptic feedback & Stay Awake while gaming -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Game Turbo session tweaks: RAM boost, Brightness, DND, Call Overlay -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <application
         android:name=".HyperFloatApp"
@@ -42,7 +52,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Persistent Overlay & Smart Sidebar Foreground Service -->
+        <!-- Persistent Overlay, Smart Sidebar & HyperOS Game Turbo Foreground Service -->
         <service
             android:name=".service.HyperOverlayService"
             android:enabled="true"
@@ -50,10 +60,10 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="HyperOS-style Floating Window and Smart Sidebar overlay manager" />
+                android:value="HyperOS-style Floating Window, Smart Sidebar and Game Turbo overlay manager" />
         </service>
 
-        <!-- Optional Accessibility Service for Split Screen & System Back actions -->
+        <!-- Optional Accessibility Service for Split Screen, Back & Key Mapper hardware key interception -->
         <service
             android:name=".service.HyperAccessibilityService"
             android:exported="false"
@@ -67,7 +77,18 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Privileged RootService (libsu) for Root-priority VirtualDisplay & Touch Injection -->
+        <!-- Notification Listener Service for Danmaku (Bullet Comment) notifications while gaming -->
+        <service
+            android:name=".gameturbo.HyperNotificationListener"
+            android:exported="false"
+            android:label="HyperFloat Danmaku Notifikasi"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Privileged RootService (libsu) for Root-priority VirtualDisplay, Touch Injection & Game Turbo -->
         <service
             android:name=".root.HyperRootDisplayService"
             android:exported="false" />
