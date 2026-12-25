@@ -3,6 +3,8 @@ package com.hyperfloat.app.shizuku
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.ActivityOptions
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -123,18 +125,19 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         val ctx = obtainSystemContext() ?: return -1
         val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
 
-        val flagSecure = 1 shl 2 // VIRTUAL_DISPLAY_FLAG_SECURE (prevents black frames on FLAG_SECURE windows)
         val flagSupportsTouch = 1 shl 6 // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
         val flagDestroyOnRemoval = 1 shl 8 // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
         val flagTrusted = 1 shl 10 // VIRTUAL_DISPLAY_FLAG_TRUSTED
         val flagAlwaysUnlocked = 1 shl 12 // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
         val flagOwnFocus = 1 shl 14 // VIRTUAL_DISPLAY_FLAG_OWN_FOCUS (Android 14–16)
 
-        // NOTE: Intentionally omit VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP (1 << 11) because
-        // creating an independent display group outside VirtualDeviceManager can leave its
-        // DisplayPowerController asleep (0 rendered frames) after 1–2 create/release cycles!
+        // CRITICAL:
+        // 1. NEVER include VIRTUAL_DISPLAY_FLAG_SECURE (1 << 2): DisplayManagerService rejects it
+        //    unless callingUid == SYSTEM_UID (1000) or CAPTURE_SECURE_VIDEO_OUTPUT, causing UID 0
+        //    RootService to fall back to untrusted basicFlags (which renders blank black screens!).
+        // 2. Omit VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP (1 << 11) so the display stays in the
+        //    default awake display group and never sleeps after 1–2 create/release cycles.
         val fullFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-            flagSecure or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             flagSupportsTouch or
             flagDestroyOnRemoval or
@@ -143,7 +146,6 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
             flagOwnFocus
 
         val mediumFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-            flagSecure or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             flagSupportsTouch or
             flagDestroyOnRemoval or
@@ -193,64 +195,45 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
 
         // Wait briefly so WindowManagerService finishes attaching the new DisplayContent & SurfaceControl
         // (and when launched from Launcher3 Recents, finishes releasing its Recents transition lock).
-        runCatching { Thread.sleep(if (taskId > 0) 240L else 160L) }
+        runCatching { Thread.sleep(if (taskId > 0) 200L else 120L) }
 
+        // Step 1: If triggered from Recents with a taskId, try moving that exact task first
         if (taskId > 0) {
-            val moved = tryMoveTaskToDisplay(taskId, displayId)
-            val resumedFromRecents = tryStartTaskFromRecents(taskId, displayId)
-            if (moved || resumedFromRecents) {
-                if (!resumedFromRecents) {
-                    // moveRootTaskToDisplay moved a stopped Recents task without resuming it; wake it now.
-                    runCatching { Thread.sleep(80L) }
-                    wakePackageOnDisplay(packageName, activityName, displayId, multipleTask = false)
-                }
-                return true
-            }
+            tryMoveTaskToDisplay(taskId, displayId)
         }
 
-        // Standard launch (from Smart Sidebar, Control Center, or if Recents move failed)
-        if (wakePackageOnDisplay(packageName, activityName, displayId, multipleTask = false)) {
-            return true
+        // Step 2: ALWAYS wake/launch via proven `am start --display` (which has unconditional
+        // shell/root BAL exemption on Android 14–16, unlike headless Context.startActivityAsUser!).
+        wakePackageOnDisplay(packageName, activityName, displayId, multipleTask = false)
+
+        // Step 3: Verify via IActivityTaskManager whether a task is ACTUALLY running on displayId!
+        runCatching { Thread.sleep(220L) }
+        if (hasTaskOnDisplay(displayId)) return true
+
+        // Step 4: If task stayed on Display 0 (e.g. singleTask app already open in Recents),
+        // explicitly locate and move that existing task to displayId, then wake it!
+        val existingTask = findTaskIdForPackage(packageName)
+        if (existingTask > 0 && existingTask != taskId) {
+            tryMoveTaskToDisplay(existingTask, displayId)
+            wakePackageOnDisplay(packageName, null, displayId, multipleTask = false)
+            runCatching { Thread.sleep(180L) }
+            if (hasTaskOnDisplay(displayId)) return true
         }
 
-        // Final fallback: force a fresh task instance directly on displayId
+        // Step 5: Guaranteed fallback — force a fresh task instance directly on displayId
         return wakePackageOnDisplay(packageName, null, displayId, multipleTask = true)
     }
 
     @SuppressLint("PrivateApi")
-    private fun buildDisplayOptionsBundle(displayId: Int): Bundle {
-        val options = ActivityOptions.makeBasic()
-        options.setLaunchDisplayId(displayId)
-        runCatching {
-            ActivityOptions::class.java
-                .getMethod("setCallerDisplayId", Int::class.javaPrimitiveType)
-                .invoke(options, displayId)
+    private fun hasTaskOnDisplay(displayId: Int): Boolean {
+        if (displayId < 0) return false
+        val atm = obtainActivityTaskManager() ?: return false
+        val tasks = getRecentTasksList(atm, 16)
+        for (task in tasks) {
+            val dispId = runCatching { task.javaClass.getField("displayId").getInt(task) }.getOrDefault(-1)
+            if (dispId == displayId) return true
         }
-        runCatching {
-            ActivityOptions::class.java
-                .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-                .invoke(options, 1) // WINDOWING_MODE_FULLSCREEN inside the VirtualDisplay
-        }
-        return options.toBundle()
-    }
-
-    @SuppressLint("PrivateApi")
-    private fun tryStartTaskFromRecents(taskId: Int, displayId: Int): Boolean {
-        return runCatching {
-            val atm = obtainActivityTaskManager() ?: return false
-            val bundle = buildDisplayOptionsBundle(displayId)
-            val m = atm.javaClass.getMethod(
-                "startActivityFromRecents",
-                Int::class.javaPrimitiveType,
-                Bundle::class.java
-            )
-            val result = (m.invoke(atm, taskId, bundle) as? Int) ?: -1
-            // ActivityManager.START_SUCCESS == 0, START_TASK_TO_FRONT == 2, START_DELIVERED_TO_TOP == 3
-            result >= 0
-        }.getOrElse {
-            Log.w(TAG, "startActivityFromRecents($taskId -> $displayId) failed: ${it.message}")
-            false
-        }
+        return false
     }
 
     @SuppressLint("PrivateApi")
@@ -270,41 +253,6 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         return null
     }
 
-    @SuppressLint("PrivateApi")
-    private fun tryStartActivityDirect(
-        component: ComponentName,
-        displayId: Int,
-        multipleTask: Boolean
-    ): Boolean {
-        val ctx = obtainSystemContext() ?: return false
-        return runCatching {
-            val intent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-                setComponent(component)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (multipleTask) {
-                    addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-                }
-            }
-            val bundle = buildDisplayOptionsBundle(displayId)
-            val userHandle = runCatching {
-                UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType).invoke(null, 0) as UserHandle
-            }.getOrElse { android.os.Process.myUserHandle() }
-
-            val startAsUser = Context::class.java.getMethod(
-                "startActivityAsUser",
-                Intent::class.java,
-                Bundle::class.java,
-                UserHandle::class.java
-            )
-            startAsUser.invoke(ctx, intent, bundle, userHandle)
-            true
-        }.getOrElse {
-            Log.w(TAG, "startActivityAsUser($component -> $displayId) failed: ${it.message}")
-            false
-        }
-    }
-
     private fun wakePackageOnDisplay(
         packageName: String,
         activityName: String?,
@@ -313,26 +261,13 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     ): Boolean {
         val launcherComp = resolveLauncherComponent(packageName)
 
-        // Prefer the resolved MAIN/LAUNCHER component unless an explicit non-blank activity was requested
-        // (and on multipleTask force-wake, ALWAYS use the clean MAIN/LAUNCHER entry point).
-        val primaryComp = when {
-            !activityName.isNullOrBlank() && !multipleTask -> ComponentName(packageName, activityName)
-            launcherComp != null -> launcherComp
+        // Prefer resolved MAIN/LAUNCHER component unless explicit activity was given (and on
+        // multipleTask force-wake, ALWAYS use the clean MAIN/LAUNCHER entry point).
+        val primaryStr = when {
+            !activityName.isNullOrBlank() && !multipleTask -> "$packageName/$activityName"
+            launcherComp != null -> launcherComp.flattenToShortString()
             else -> null
         }
-
-        // Fast path (~2ms): direct in-process startActivityAsUser with launchDisplayId + callerDisplayId
-        if (primaryComp != null && tryStartActivityDirect(primaryComp, displayId, multipleTask)) {
-            return true
-        }
-        if (launcherComp != null && launcherComp != primaryComp &&
-            tryStartActivityDirect(launcherComp, displayId, multipleTask)
-        ) {
-            return true
-        }
-
-        // Shell fallback via am start (works across UID 2000 Shizuku / restricted contexts)
-        val primaryStr = primaryComp?.flattenToShortString()
         val launcherStr = launcherComp?.flattenToShortString()
 
         if (primaryStr != null) {
@@ -343,8 +278,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
                 "--activity-new-task"
             )
             if (multipleTask) args.add("--activity-multiple-task")
-            args.add("-n")
-            args.add(primaryStr)
+            args.addAll(listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", primaryStr))
             if (execAndCheck(args.toTypedArray())) return true
         }
 
@@ -356,8 +290,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
                 "--activity-new-task"
             )
             if (multipleTask) args.add("--activity-multiple-task")
-            args.add("-n")
-            args.add(launcherStr)
+            args.addAll(listOf("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-n", launcherStr))
             if (execAndCheck(args.toTypedArray())) return true
         }
 
@@ -439,14 +372,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     override fun moveAppToDefaultDisplay(packageName: String, activityName: String?): Boolean {
         val existingTask = findTaskIdForPackage(packageName)
         if (existingTask > 0) {
-            val moved = tryMoveTaskToDisplay(existingTask, 0)
-            val resumed = tryStartTaskFromRecents(existingTask, 0)
-            if (moved || resumed) {
-                if (!resumed) {
-                    wakePackageOnDisplay(packageName, activityName, 0, multipleTask = false)
-                }
-                return true
-            }
+            tryMoveTaskToDisplay(existingTask, 0)
         }
         return wakePackageOnDisplay(packageName, activityName, 0, multipleTask = false)
     }
@@ -559,12 +485,129 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
             }
             return ""
         }
+        if (command.startsWith("__HAS_TASK_ON_DISPLAY__:")) {
+            val id = command.substringAfter("__HAS_TASK_ON_DISPLAY__:").toIntOrNull() ?: return "0"
+            return if (hasTaskOnDisplay(id)) "1" else "0"
+        }
+        if (command == "__SILENCE_NOTIFS__") {
+            silenceAnnoyingNotifications()
+            return "OK"
+        }
+        if (command == "__AUTO_GRANT_ALL__") {
+            autoGrantAllPermissionsInternal()
+            silenceAnnoyingNotifications()
+            return "OK"
+        }
         return runCatching {
-            val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
+            val proc = ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start()
             val out = proc.inputStream.bufferedReader().use { it.readText() }
             proc.waitFor()
             out.trim()
         }.getOrDefault("")
+    }
+
+    /**
+     * Permanently disables BOTH ugly persistent notifications via INotificationManager:
+     * 1. "Android System • HyperFloat is displaying over other apps"
+     *    (pkg="android", uid=1000, channel="com.android.server.wm.AlertWindowNotification - com.hyperfloat.app")
+     * 2. "HyperFloat • HyperOS Floating Window Aktif"
+     *    (pkg="com.hyperfloat.app", channel="hyperfloat_overlay_silent_v2" & legacy "hyperfloat_overlay_channel")
+     */
+    @SuppressLint("PrivateApi")
+    private fun silenceAnnoyingNotifications() {
+        runCatching {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java).invoke(null, "notification") as? IBinder
+                ?: return
+            val stubClass = Class.forName("android.app.INotificationManager\$Stub")
+            val inm = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return
+            val updateMethod = inm.javaClass.getMethod(
+                "updateNotificationChannelForPackage",
+                String::class.java,
+                Int::class.javaPrimitiveType,
+                NotificationChannel::class.java
+            )
+            val lockFieldsMethod = runCatching {
+                NotificationChannel::class.java.getMethod("lockFields", Int::class.javaPrimitiveType)
+            }.getOrNull()
+
+            fun disableChannel(pkg: String, uid: Int, channelId: String, name: String) {
+                runCatching {
+                    val existing = runCatching {
+                        val getM = inm.javaClass.getMethod(
+                            "getNotificationChannelForPackage",
+                            String::class.java,
+                            Int::class.javaPrimitiveType,
+                            String::class.java,
+                            String::class.java,
+                            Boolean::class.javaPrimitiveType
+                        )
+                        getM.invoke(inm, pkg, uid, channelId, null, true) as? NotificationChannel
+                    }.getOrNull()
+
+                    val ch = existing ?: NotificationChannel(channelId, name, NotificationManager.IMPORTANCE_NONE)
+                    ch.importance = NotificationManager.IMPORTANCE_NONE
+                    runCatching { lockFieldsMethod?.invoke(ch, 4) } // USER_LOCKED_IMPORTANCE = 4
+                    updateMethod.invoke(inm, pkg, uid, ch)
+                }
+            }
+
+            // 1. Kill Android System "HyperFloat is displaying over other apps"
+            disableChannel(
+                pkg = "android",
+                uid = 1000,
+                channelId = "com.android.server.wm.AlertWindowNotification - $APP_PKG",
+                name = "HyperFloat"
+            )
+
+            // 2. Kill HyperFloat's own persistent foreground-service card (service still runs 100% silently!)
+            val ctx = obtainSystemContext()
+            val appUid = runCatching {
+                ctx?.packageManager?.getApplicationInfo(APP_PKG, 0)?.uid
+            }.getOrNull() ?: -1
+            if (appUid > 0) {
+                disableChannel(APP_PKG, appUid, "hyperfloat_overlay_silent_v2", "HyperFloat Service")
+                disableChannel(APP_PKG, appUid, "hyperfloat_overlay_channel", "HyperFloat Service")
+            }
+        }.onFailure {
+            Log.w(TAG, "silenceAnnoyingNotifications failed: ${it.message}")
+        }
+    }
+
+    /**
+     * Automatically grants ALL HyperFloat permissions in <1s as UID 0 (zero manual clicks!).
+     */
+    private fun autoGrantAllPermissionsInternal() {
+        val script = """
+            PKG="$APP_PKG"
+            ACC_SVC="${"$"}PKG/${"$"}PKG.service.HyperAccessibilityService"
+            NLS_SVC="${"$"}PKG/${"$"}PKG.gameturbo.HyperNotificationListener"
+
+            pm grant "${"$"}PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+            pm grant "${"$"}PKG" android.permission.READ_PHONE_STATE 2>/dev/null || true
+            pm grant "${"$"}PKG" android.permission.ANSWER_PHONE_CALLS 2>/dev/null || true
+
+            appops set "${"$"}PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null || true
+            appops set "${"$"}PKG" WRITE_SETTINGS allow 2>/dev/null || true
+            appops set "${"$"}PKG" GET_USAGE_STATS allow 2>/dev/null || true
+            appops set "${"$"}PKG" RUN_IN_BACKGROUND allow 2>/dev/null || true
+            appops set "${"$"}PKG" RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
+
+            dumpsys deviceidle whitelist +"${"$"}PKG" 2>/dev/null || true
+            cmd notification allow_listener "${"$"}NLS_SVC" 2>/dev/null || true
+            cmd notification allow_dnd "${"$"}PKG" 2>/dev/null || true
+
+            CUR="${"$"}(settings get secure enabled_accessibility_services 2>/dev/null)"
+            case "${"$"}CUR" in
+              *"${"$"}ACC_SVC"*) ;;
+              ""|"null") settings put secure enabled_accessibility_services "${"$"}ACC_SVC" 2>/dev/null || true ;;
+              *) settings put secure enabled_accessibility_services "${"$"}{CUR}:${"$"}{ACC_SVC}" 2>/dev/null || true ;;
+            esac
+            settings put secure accessibility_enabled 1 2>/dev/null || true
+        """.trimIndent()
+        runCatching {
+            ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start().waitFor()
+        }
     }
 
     /**
@@ -646,5 +689,6 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
 
     companion object {
         private const val TAG = "HyperDisplayUserService"
+        private const val APP_PKG = "com.hyperfloat.app"
     }
 }

@@ -112,11 +112,21 @@ fun HyperControlCenterScreen(prefsStore: HyperPrefsStore) {
     val serviceRunning by HyperOverlayService.isRunning.collectAsState()
     val activeWindows by HyperOverlayService.activeWindows.collectAsState()
     val privilegedState by PrivilegedBridge.state.collectAsState()
+    val permissionsTick by PrivilegedBridge.permissionsTick.collectAsState()
 
     var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAccessibility by remember { mutableStateOf(HyperAccessibilityService.isEnabled()) }
     var hasNotifPerm by remember { mutableStateOf(checkNotifPermission(context)) }
     var selectedTab by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(permissionsTick) {
+        if (permissionsTick > 0) {
+            kotlinx.coroutines.delay(250L)
+            hasOverlayPerm = Settings.canDrawOverlays(context)
+            hasAccessibility = HyperAccessibilityService.isEnabled()
+            hasNotifPerm = checkNotifPermission(context)
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()

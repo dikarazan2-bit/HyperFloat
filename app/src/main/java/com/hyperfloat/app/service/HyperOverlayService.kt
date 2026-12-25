@@ -96,6 +96,10 @@ class HyperOverlayService : Service() {
             gameSessionController.start { telemetry ->
                 gameTurboPanel.updateTelemetry(telemetry)
             }
+            // Silence "HyperFloat is displaying over other apps" + FGS card once WindowManager posts it
+            Handler(Looper.getMainLooper()).postDelayed({
+                PrivilegedBridge.silenceAnnoyingNotifications()
+            }, 900L)
         }
 
         scope.launch {
@@ -137,6 +141,9 @@ class HyperOverlayService : Service() {
                 val taskId = intent.getIntExtra(EXTRA_TASK_ID, -1)
                 if (!pkg.isNullOrBlank() && Settings.canDrawOverlays(this)) {
                     hyperWindowManager.launch(LaunchTarget.InstalledApp(pkg, act, label, taskId))
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        PrivilegedBridge.silenceAnnoyingNotifications()
+                    }, 700L)
                 }
             }
             ACTION_LAUNCH_APPLET -> {
@@ -203,12 +210,17 @@ class HyperOverlayService : Service() {
 
     private fun startForegroundCompat() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // Remove legacy noisy IMPORTANCE_LOW channel if present
+        runCatching { nm.deleteNotificationChannel("hyperfloat_overlay_channel") }
         val channel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notif_channel_name),
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_MIN
         ).apply {
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+            enableLights(false)
         }
         nm.createNotificationChannel(channel)
 
@@ -229,6 +241,8 @@ class HyperOverlayService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_hyperfloat)
             .setContentTitle(getString(R.string.notif_title))
             .setContentText(getString(R.string.notif_text))
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setSilent(true)
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(0, "Matikan", stopIntent)
@@ -242,7 +256,7 @@ class HyperOverlayService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "hyperfloat_overlay_channel"
+        private const val CHANNEL_ID = "hyperfloat_overlay_silent_v2"
         private const val NOTIF_ID = 2001
 
         const val ACTION_START = "com.hyperfloat.action.START"

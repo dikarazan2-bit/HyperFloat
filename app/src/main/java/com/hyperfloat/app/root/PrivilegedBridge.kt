@@ -57,11 +57,17 @@ object PrivilegedBridge {
     private val _state = MutableStateFlow(PrivilegedState())
     val state: StateFlow<PrivilegedState> = _state.asStateFlow()
 
+    private val _permissionsTick = MutableStateFlow(0)
+    val permissionsTick: StateFlow<Int> = _permissionsTick.asStateFlow()
+
     @Volatile
     private var rootDisplayService: IHyperDisplayService? = null
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var autoSetupCompleted = false
 
     private var shizukuObserverStarted = false
     private var rootBindInFlight = false
@@ -70,8 +76,18 @@ object PrivilegedBridge {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             rootBindInFlight = false
             if (service != null && service.pingBinder()) {
-                rootDisplayService = IHyperDisplayService.Stub.asInterface(service)
+                val binder = IHyperDisplayService.Stub.asInterface(service)
+                rootDisplayService = binder
                 updateRootStatus(RootStatus.CONNECTED)
+                if (!autoSetupCompleted) {
+                    autoSetupCompleted = true
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { binder.runShellCommand("__AUTO_GRANT_ALL__") }
+                        _permissionsTick.value = _permissionsTick.value + 1
+                    }
+                } else {
+                    silenceAnnoyingNotifications()
+                }
             } else {
                 rootDisplayService = null
                 updateRootStatus(RootStatus.DENIED)
@@ -82,6 +98,21 @@ object PrivilegedBridge {
             rootBindInFlight = false
             rootDisplayService = null
             updateRootStatus(RootStatus.UNKNOWN)
+        }
+    }
+
+    fun silenceAnnoyingNotifications() {
+        val svc = getDisplayService() ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { svc.runShellCommand("__SILENCE_NOTIFS__") }
+        }
+    }
+
+    fun runAutoGrantAll() {
+        val svc = getDisplayService() ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { svc.runShellCommand("__AUTO_GRANT_ALL__") }
+            _permissionsTick.value = _permissionsTick.value + 1
         }
     }
 

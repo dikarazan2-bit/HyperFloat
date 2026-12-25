@@ -101,6 +101,8 @@ class VirtualDisplayAppHost(
 
     private var watchdogWakeRunnable: Runnable? = null
     private var watchdogRetryRunnable: Runnable? = null
+    @Volatile
+    private var surfaceUpdateCount: Int = 0
 
     private fun setupVirtualDisplayTexture() {
         val textureView = TextureView(context).apply {
@@ -114,7 +116,7 @@ class VirtualDisplayAppHost(
         }
         textureViewRef = textureView
 
-        // Subtle loading + manual reload button shown ONLY until the very first frame renders!
+        // Subtle loading + manual reload button shown ONLY until an app actually renders on the display!
         val statusText = TextView(context).apply {
             text = "Memuat ${target.displayName}..."
             textSize = 12.5f
@@ -198,6 +200,7 @@ class VirtualDisplayAppHost(
                         if (id >= 0) {
                             virtualDisplayId = id
                             frameRendered = false
+                            surfaceUpdateCount = 0
                             runCatching {
                                 service.launchOrMoveTaskToDisplay(
                                     target.packageName,
@@ -207,22 +210,49 @@ class VirtualDisplayAppHost(
                                 )
                             }
 
-                            // Non-blocking frame watchdogs on main thread (never stall touch/resize on ipcExecutor!)
-                            root.post {
-                                if (destroyed || virtualDisplayId != id || frameRendered) return@post
+                            // Verify whether a real task is on displayId (empty VirtualDisplay sends 1 blank frame!)
+                            val hasTaskNow = runCatching {
+                                service.runShellCommand("__HAS_TASK_ON_DISPLAY__:$id") == "1"
+                            }.getOrDefault(false)
+                            if (hasTaskNow) {
+                                frameRendered = true
+                                root.post {
+                                    cancelWatchdogs()
+                                    loadingOverlayRef?.visibility = View.GONE
+                                }
+                                return@execute
+                            }
 
-                                // Watchdog #1 (950ms): if still 0 frames, force-launch a fresh task instance on displayId
+                            // Non-blocking watchdogs on main thread (never stall touch/resize on ipcExecutor!)
+                            root.post {
+                                if (destroyed || virtualDisplayId != id) return@post
+
+                                // Watchdog #1 (900ms): verify via IActivityTaskManager; if no task on displayId, force-launch!
                                 watchdogWakeRunnable?.let { root.removeCallbacks(it) }
                                 val wakeRun = Runnable {
-                                    if (!frameRendered && !destroyed && virtualDisplayId == id) {
-                                        ipcExecutor.execute { forceWakeAppOnDisplay(id) }
+                                    if (!destroyed && virtualDisplayId == id) {
+                                        ipcExecutor.execute {
+                                            val svc = PrivilegedBridge.getDisplayService() ?: return@execute
+                                            val alive = runCatching {
+                                                svc.runShellCommand("__HAS_TASK_ON_DISPLAY__:$id") == "1"
+                                            }.getOrDefault(false)
+                                            if (alive) {
+                                                frameRendered = true
+                                                root.post {
+                                                    cancelWatchdogs()
+                                                    loadingOverlayRef?.visibility = View.GONE
+                                                }
+                                            } else {
+                                                forceWakeAppOnDisplay(id)
+                                            }
+                                        }
                                     }
                                 }
                                 watchdogWakeRunnable = wakeRun
-                                root.postDelayed(wakeRun, 950L)
+                                root.postDelayed(wakeRun, 900L)
 
-                                // Watchdog #2 (2300ms): if still 0 frames, reveal 1-tap Reload button
-                                scheduleRetryButtonWatchdog(id, statusText, retryBtn, delayMs = 2300L)
+                                // Watchdog #2 (2200ms): if still no real task on displayId, reveal 1-tap Reload button
+                                scheduleRetryButtonWatchdog(id, statusText, retryBtn, delayMs = 2200L)
                             }
                             return@execute
                         }
@@ -253,7 +283,9 @@ class VirtualDisplayAppHost(
             }
 
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                if (!frameRendered) {
+                // Ignore the 1st-2nd initial blank frames SurfaceFlinger pushes when VirtualDisplay attaches!
+                surfaceUpdateCount++
+                if (!frameRendered && surfaceUpdateCount >= 3) {
                     frameRendered = true
                     root.post {
                         cancelWatchdogs()

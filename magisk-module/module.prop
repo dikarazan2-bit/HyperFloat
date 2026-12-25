@@ -1,6 +1,6 @@
 id=hyperfloat_system
 name=HyperFloat System Priv-App (HyperOS 2.0)
-version=v2.1.0-hyperos
-versionCode=2
+version=v2.2.0-hyperos
+versionCode=3
 author=HyperFloat
-description=Pasang HyperFloat sebagai /system/priv-app secara systemless (KernelSU/Magisk/APatch) dengan whitelist izin priv-app Android 10-16, bebas Doze, dan auto-grant Overlay/Accessibility/Danmaku/Usage Stats otomatis saat boot.
+description=Pasang HyperFloat sebagai /system/priv-app secara systemless (KernelSU/Magisk/APatch) dengan auto-grant izin pasca-unlock dan tanpa notifikasi overlay mengganggu.
