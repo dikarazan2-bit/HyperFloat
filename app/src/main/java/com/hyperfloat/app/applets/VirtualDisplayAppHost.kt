@@ -43,7 +43,8 @@ import kotlin.math.roundToInt
 class VirtualDisplayAppHost(
     private val context: Context,
     private val target: LaunchTarget.InstalledApp,
-    private val darkTheme: Boolean
+    private val darkTheme: Boolean,
+    initialDpi: Int = 380
 ) : HyperFloatingWindow.WindowContentHost {
 
     private val root = FrameLayout(context)
@@ -65,12 +66,13 @@ class VirtualDisplayAppHost(
     private var currentMode: WindowMode = WindowMode.FLOATING
     private var isActivelyResizing: Boolean = false
 
-    // Full logical phone resolution (never shrunk to tiny mini-window px!)
+    // Crisp Full HD 1080p logical canvas (matches HyperOS 2.0 Floating Window: 1080px @ 380dpi ≈ 455dp!)
     @Volatile
-    private var vdWidth = 720
+    private var vdWidth = 1080
     @Volatile
-    private var vdHeight = 1280
-    private val vdDpi = 320
+    private var vdHeight = 1920
+    @Volatile
+    private var vdDpi = initialDpi.coerceIn(260, 460)
 
     override val view: View get() = root
     override val supportsBackKey: Boolean get() = virtualDisplayId >= 0
@@ -92,10 +94,11 @@ class VirtualDisplayAppHost(
     private fun computeVirtualResolution(viewW: Int, viewH: Int): Pair<Int, Int> {
         val safeW = viewW.coerceAtLeast(100)
         val safeH = viewH.coerceAtLeast(100)
-        // Always keep VirtualDisplay strictly portrait (width < height) so portrait apps never rotate 90° sideways
-        val targetW = 720
+        // Always keep VirtualDisplay strictly portrait at native 1080p width so icons/text stay
+        // razor-sharp & properly proportioned (never cramped 360dp / never rotated sideways)
+        val targetW = 1080
         val aspect = (safeH.toFloat() / safeW.toFloat()).coerceIn(1.45f, 2.15f)
-        val targetH = (((targetW * aspect).roundToInt() / 2) * 2).coerceIn(1044, 1548)
+        val targetH = (((targetW * aspect).roundToInt() / 2) * 2).coerceIn(1560, 2320)
         return targetW to targetH
     }
 
@@ -563,6 +566,20 @@ class VirtualDisplayAppHost(
                     runCatching {
                         PrivilegedBridge.getDisplayService()?.resizeVirtualDisplay(id, newW, newH, vdDpi)
                     }
+                }
+            }
+        }
+    }
+
+    override fun onDpiChanged(dpi: Int) {
+        val clamped = dpi.coerceIn(260, 460)
+        if (clamped == vdDpi) return
+        vdDpi = clamped
+        val id = virtualDisplayId
+        if (id >= 0 && !destroyed) {
+            ipcExecutor.execute {
+                runCatching {
+                    PrivilegedBridge.getDisplayService()?.resizeVirtualDisplay(id, vdWidth, vdHeight, vdDpi)
                 }
             }
         }

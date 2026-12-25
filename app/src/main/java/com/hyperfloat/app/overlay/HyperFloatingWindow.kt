@@ -64,6 +64,7 @@ class HyperFloatingWindow(
         fun onAfterZReorder() {}
         fun onResizeStarted() {}
         fun onResized(widthPx: Int, heightPx: Int) {}
+        fun onDpiChanged(dpi: Int) {}
         fun onModeChanged(mode: WindowMode) {}
         fun onBackPressed() {}
         fun onMaximizeRequested(): Boolean = false
@@ -403,10 +404,14 @@ class HyperFloatingWindow(
     }
 
     fun applyPrefs(newPrefs: HyperPrefs) {
+        val dpiChanged = newPrefs.windowDpi != this.prefs.windowDpi
         this.prefs = newPrefs
         applyThemeAndPrefs()
         rootContainer.invalidateOutline()
         updateWindowLayoutSafe()
+        if (dpiChanged) {
+            contentHost.onDpiChanged(newPrefs.windowDpi)
+        }
     }
 
     private fun applyThemeAndPrefs() {

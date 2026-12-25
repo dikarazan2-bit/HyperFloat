@@ -138,7 +138,7 @@ class HyperWindowManager(
 
         val contentHost: HyperFloatingWindow.WindowContentHost = when (target) {
             is LaunchTarget.BuiltInApplet -> BuiltInAppletFactory.create(context, target.appletType, prefs.darkChrome)
-            is LaunchTarget.InstalledApp -> VirtualDisplayAppHost(context, target, prefs.darkChrome)
+            is LaunchTarget.InstalledApp -> VirtualDisplayAppHost(context, target, prefs.darkChrome, prefs.windowDpi)
         }
 
         val window = HyperFloatingWindow(

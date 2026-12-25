@@ -793,6 +793,36 @@ private fun StyleAndGesturesTab(
                     onChange = { v -> onUpdatePrefs { it.copy(cornerRadiusDp = v) } }
                 )
                 HyperDivider()
+                SliderRow(
+                    title = "Skala / DPI Isi Jendela (Makin kecil = makin lega)",
+                    valueText = "${prefs.windowDpi} dpi",
+                    value = prefs.windowDpi.toFloat(),
+                    range = 280f..440f,
+                    onChange = { v -> onUpdatePrefs { it.copy(windowDpi = (v / 10f).roundToInt() * 10) } }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = prefs.windowDpi in 310..350,
+                        onClick = { onUpdatePrefs { it.copy(windowDpi = 330) } },
+                        label = { Text("Lega (330)") }
+                    )
+                    FilterChip(
+                        selected = prefs.windowDpi in 360..400,
+                        onClick = { onUpdatePrefs { it.copy(windowDpi = 380) } },
+                        label = { Text("HyperOS (380)") }
+                    )
+                    FilterChip(
+                        selected = prefs.windowDpi >= 410,
+                        onClick = { onUpdatePrefs { it.copy(windowDpi = 420) } },
+                        label = { Text("Standar (420)") }
+                    )
+                }
+                HyperDivider()
                 ToggleRow(
                     title = "Efek Blur Latar (Android 12+)",
                     subtitle = "Frosted glass blur ala HyperOS pada sidebar & jendela",
