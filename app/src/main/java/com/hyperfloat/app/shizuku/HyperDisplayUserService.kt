@@ -193,42 +193,34 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     ): Boolean {
         if (displayId < 0) return false
 
-        // Wait briefly for WindowManagerService to finish attaching the new DisplayContent.
-        // When coming from Launcher3 Recents (taskId > 0), Recents closing animation takes ~250–450ms;
-        // we retry across 3 checkpoints so singleTask apps (Settings, WhatsApp, TikTok) NEVER fail!
+        // Wait briefly for WMS DisplayContent attach (and Recents close animation when taskId > 0)
         runCatching { Thread.sleep(if (taskId > 0) 260L else 120L) }
 
-        val retryDelays = if (taskId > 0) longArrayOf(220L, 300L, 350L) else longArrayOf(200L, 260L)
-        for (attempt in retryDelays.indices) {
-            val candidateTaskId = when {
-                attempt == 0 && taskId > 0 -> taskId
-                else -> findTaskIdForPackageNotOnDisplay(packageName, displayId).takeIf { it > 0 } ?: taskId
-            }
-
-            // 1. Move existing task (critical for singleTask apps like com.android.settings!)
-            if (candidateTaskId > 0) {
-                tryMoveTaskToDisplay(candidateTaskId, displayId)
-                tryStartTaskFromRecents(candidateTaskId, displayId)
-                runCatching { Thread.sleep(140L) }
-                if (hasTaskOnDisplay(displayId)) return true
-            }
-
-            // 2. Wake/launch using clean MAIN/LAUNCHER component (never pass MAIN/LAUNCHER with non-exported SubSettings!)
-            wakePackageOnDisplay(packageName, displayId, multipleTask = false)
-            runCatching { Thread.sleep(retryDelays[attempt]) }
+        // Step 1: If launched from Recents (or task already exists), move its exact ROOT task once!
+        val rootTaskToMove = findRootTaskId(packageName, taskId, excludeDisplayId = displayId)
+        if (rootTaskToMove > 0) {
+            tryMoveTaskToDisplay(rootTaskToMove, displayId)
+            tryStartTaskFromRecents(rootTaskToMove, displayId)
+            runCatching { Thread.sleep(180L) }
             if (hasTaskOnDisplay(displayId)) return true
-
-            // 3. If singleTask woke up on Display 0 instead of displayId, grab its live taskId and move it right now!
-            val liveTask = findTaskIdForPackageNotOnDisplay(packageName, displayId)
-            if (liveTask > 0) {
-                tryMoveTaskToDisplay(liveTask, displayId)
-                tryStartTaskFromRecents(liveTask, displayId)
-                runCatching { Thread.sleep(160L) }
-                if (hasTaskOnDisplay(displayId)) return true
-            }
         }
 
-        // 4. Final fallback for standard multi-instance apps
+        // Step 2: Launch ONCE with clean MAIN/LAUNCHER component (no 3x spam loop!)
+        wakePackageOnDisplay(packageName, displayId, multipleTask = false)
+        runCatching { Thread.sleep(260L) }
+        if (hasTaskOnDisplay(displayId)) return true
+
+        // Step 3: If singleTask app (e.g. com.android.settings) woke up on Display 0 instead of displayId,
+        // find its live rootTaskId via getAllRootTaskInfos() and move it straight into displayId!
+        val liveRootTask = findRootTaskId(packageName, taskId, excludeDisplayId = displayId)
+        if (liveRootTask > 0) {
+            tryMoveTaskToDisplay(liveRootTask, displayId)
+            tryStartTaskFromRecents(liveRootTask, displayId)
+            runCatching { Thread.sleep(180L) }
+            if (hasTaskOnDisplay(displayId)) return true
+        }
+
+        // Step 4: Final single fallback for multi-instance apps only if displayId is STILL empty
         wakePackageOnDisplay(packageName, displayId, multipleTask = true)
         runCatching { Thread.sleep(180L) }
         return hasTaskOnDisplay(displayId)
@@ -263,7 +255,25 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     private fun hasTaskOnDisplay(displayId: Int): Boolean {
         if (displayId < 0) return false
         val atm = obtainActivityTaskManager() ?: return false
-        val tasks = getRecentTasksList(atm, 20)
+
+        // Strategy 1 (Android 12–16 exact): IActivityTaskManager.getAllRootTaskInfosOnDisplay(displayId)
+        val rootTasksOnDisp = runCatching {
+            val m = atm.javaClass.getMethod("getAllRootTaskInfosOnDisplay", Int::class.javaPrimitiveType)
+            @Suppress("UNCHECKED_CAST")
+            (m.invoke(atm, displayId) as? List<Any>) ?: emptyList()
+        }.getOrDefault(emptyList())
+        if (rootTasksOnDisp.isNotEmpty()) {
+            for (rt in rootTasksOnDisp) {
+                val pkg = extractTaskPackage(rt)
+                val childIds = runCatching { rt.javaClass.getField("childTaskIds").get(rt) as? IntArray }.getOrNull()
+                if (pkg.isNotBlank() || (childIds != null && childIds.isNotEmpty())) {
+                    return true
+                }
+            }
+        }
+
+        // Strategy 2: 4-arg getTasks(maxNum, filterOnlyVisibleRecents, keepIntentExtra, displayId)
+        val tasks = getRecentTasksList(atm, 20, targetDisplayId = displayId)
         for (task in tasks) {
             val dispId = runCatching { task.javaClass.getField("displayId").getInt(task) }.getOrDefault(-1)
             if (dispId == displayId) return true
@@ -345,16 +355,58 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         }
     }
 
+    /**
+     * Resolves the EXACT RootTaskInfo.taskId (required by moveRootTaskToDisplay on Android 12–16)
+     * matching either [preferredTaskId] (including inside childTaskIds) or [packageName].
+     */
+    @SuppressLint("PrivateApi")
+    private fun findRootTaskId(packageName: String, preferredTaskId: Int, excludeDisplayId: Int): Int {
+        val atm = obtainActivityTaskManager() ?: return preferredTaskId
+        val rootInfos = runCatching {
+            val m = atm.javaClass.getMethod("getAllRootTaskInfos")
+            @Suppress("UNCHECKED_CAST")
+            (m.invoke(atm) as? List<Any>) ?: emptyList()
+        }.getOrDefault(emptyList())
+
+        var matchedByPkg = -1
+        for (rt in rootInfos) {
+            val dispId = runCatching { rt.javaClass.getField("displayId").getInt(rt) }.getOrDefault(0)
+            if (dispId == excludeDisplayId) continue
+            val rtId = runCatching { rt.javaClass.getField("taskId").getInt(rt) }.getOrDefault(-1)
+            if (rtId <= 0) continue
+
+            if (preferredTaskId > 0) {
+                if (rtId == preferredTaskId) return rtId
+                val children = runCatching { rt.javaClass.getField("childTaskIds").get(rt) as? IntArray }.getOrNull()
+                if (children != null && preferredTaskId in children) return rtId
+            }
+
+            if (matchedByPkg <= 0) {
+                val pkg = extractTaskPackage(rt)
+                val childNames = runCatching { rt.javaClass.getField("childTaskNames").get(rt) as? Array<*> }.getOrNull()
+                val childMatches = childNames?.any { (it as? String)?.startsWith("$packageName/") == true } == true
+                if (pkg == packageName || childMatches) {
+                    matchedByPkg = rtId
+                }
+            }
+        }
+        if (matchedByPkg > 0) return matchedByPkg
+
+        // Fallback via getTasks()
+        val fromTasks = findTaskIdForPackageNotOnDisplay(packageName, excludeDisplayId)
+        return if (fromTasks > 0) fromTasks else preferredTaskId
+    }
+
     @SuppressLint("PrivateApi")
     private fun findTaskIdForPackage(packageName: String): Int {
-        return findTaskIdForPackageNotOnDisplay(packageName, excludeDisplayId = -999)
+        return findRootTaskId(packageName, preferredTaskId = -1, excludeDisplayId = -999)
     }
 
     @SuppressLint("PrivateApi")
     private fun findTaskIdForPackageNotOnDisplay(packageName: String, excludeDisplayId: Int): Int {
         return runCatching {
             val atm = obtainActivityTaskManager() ?: return -1
-            val tasks = getRecentTasksList(atm, 20)
+            val tasks = getRecentTasksList(atm, 20, targetDisplayId = -1)
             for (task in tasks) {
                 val dispId = runCatching { task.javaClass.getField("displayId").getInt(task) }.getOrDefault(0)
                 if (dispId == excludeDisplayId) continue
@@ -639,7 +691,7 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     override fun getTopPackageName(): String {
         val atm = obtainActivityTaskManager()
         if (atm != null) {
-            val tasks = getRecentTasksList(atm, 2)
+            val tasks = getRecentTasksList(atm, 3, targetDisplayId = 0)
             for (task in tasks) {
                 // Only inspect display 0 (ignore our own VirtualDisplays!)
                 val dispId = runCatching { task.javaClass.getField("displayId").getInt(task) }.getOrDefault(0)
@@ -653,19 +705,25 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun getRecentTasksList(atm: Any, maxNum: Int): List<Any> {
+    private fun getRecentTasksList(atm: Any, maxNum: Int, targetDisplayId: Int = -1): List<Any> {
         return runCatching {
-            val m = atm.javaClass.methods.firstOrNull { it.name == "getTasks" && it.parameterTypes.size == 1 }
-            if (m != null) {
-                (m.invoke(atm, maxNum) as? List<Any>) ?: emptyList()
-            } else {
-                val m3 = atm.javaClass.methods.firstOrNull { it.name == "getTasks" && it.parameterTypes.size == 3 }
-                if (m3 != null) {
-                    (m3.invoke(atm, maxNum, false, false) as? List<Any>) ?: emptyList()
-                } else {
-                    emptyList()
-                }
+            val methods = atm.javaClass.methods
+            // Android 14–16 (API 34–36): getTasks(int maxNum, boolean filterOnlyVisibleRecents, boolean keepIntentExtra, int displayId)
+            val m4 = methods.firstOrNull { it.name == "getTasks" && it.parameterTypes.size == 4 }
+            if (m4 != null) {
+                return@runCatching (m4.invoke(atm, maxNum, false, false, targetDisplayId) as? List<Any>) ?: emptyList()
             }
+            // Android 12–13 (API 31–33): getTasks(int maxNum, boolean filterOnlyVisibleRecents, boolean keepIntentExtra)
+            val m3 = methods.firstOrNull { it.name == "getTasks" && it.parameterTypes.size == 3 }
+            if (m3 != null) {
+                return@runCatching (m3.invoke(atm, maxNum, false, false) as? List<Any>) ?: emptyList()
+            }
+            // Android 10–11 (API 29–30): getTasks(int maxNum)
+            val m1 = methods.firstOrNull { it.name == "getTasks" && it.parameterTypes.size == 1 }
+            if (m1 != null) {
+                return@runCatching (m1.invoke(atm, maxNum) as? List<Any>) ?: emptyList()
+            }
+            emptyList()
         }.getOrDefault(emptyList())
     }
 

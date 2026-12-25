@@ -1,6 +1,6 @@
 id=hyperfloat_system
 name=HyperFloat System Priv-App (HyperOS 2.0)
-version=v2.2.3-hyperos
-versionCode=6
+version=v2.2.4-hyperos
+versionCode=7
 author=HyperFloat
-description=Pasang HyperFloat sebagai /system/priv-app secara systemless (KernelSU/Magisk/APatch) dengan Recents Freeform anti-gacha (termasuk Settings/singleTask), 1080p HyperOS DPI, auto-grant izin, dan tanpa notifikasi ganggu.
+description=Pasang HyperFloat sebagai /system/priv-app secara systemless (KernelSU/Magisk/APatch) dengan Android 16 RootTaskInfo & 4-arg getTasks fix (tanpa duplikat/blink di Recents), 1080p HyperOS DPI, auto-grant izin, dan tanpa notifikasi ganggu.
