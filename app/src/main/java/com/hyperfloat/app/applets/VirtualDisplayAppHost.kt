@@ -77,19 +77,11 @@ class VirtualDisplayAppHost(
     private fun computeVirtualResolution(viewW: Int, viewH: Int): Pair<Int, Int> {
         val safeW = viewW.coerceAtLeast(100)
         val safeH = viewH.coerceAtLeast(100)
-        val targetShortSide = 720f
-
-        return if (safeW <= safeH) {
-            val aspect = (safeH.toFloat() / safeW.toFloat()).coerceIn(1.1f, 2.25f)
-            val w = targetShortSide.roundToInt()
-            val h = ((targetShortSide * aspect).roundToInt() / 2) * 2
-            w to h
-        } else {
-            val aspect = (safeW.toFloat() / safeH.toFloat()).coerceIn(1.1f, 2.25f)
-            val h = targetShortSide.roundToInt()
-            val w = ((targetShortSide * aspect).roundToInt() / 2) * 2
-            w to h
-        }
+        // Always keep VirtualDisplay strictly portrait (width < height) so portrait apps never rotate 90° sideways
+        val targetW = 720
+        val aspect = (safeH.toFloat() / safeW.toFloat()).coerceIn(1.45f, 2.15f)
+        val targetH = (((targetW * aspect).roundToInt() / 2) * 2).coerceIn(1044, 1548)
+        return targetW to targetH
     }
 
     private fun setupVirtualDisplayTexture() {

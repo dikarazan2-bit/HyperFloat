@@ -789,14 +789,25 @@ class HyperFloatingWindow(
                     val sw = screenWidth()
                     val sh = screenHeight()
 
-                    val maxW = (sw * 0.94f).toInt()
-                    val maxH = (sh * 0.84f).toInt()
+                    val maxW = (sw * 0.90f).toInt()
+                    val maxH = (sh * 0.80f).toInt()
+                    val aspect = (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(1.45f, 1.85f)
 
                     val rawNewW = if (isLeft) startW - dx else startW + dx
                     val rawNewH = startH + dy
 
-                    val clampedW = rawNewW.coerceIn(context.dpInt(140f), maxW)
-                    val clampedH = rawNewH.coerceIn(context.dpInt(160f), maxH)
+                    // Proportional HyperOS corner scale combining both X and Y drag smoothly
+                    val scaleX = rawNewW.toFloat() / startW.coerceAtLeast(1).toFloat()
+                    val scaleY = rawNewH.toFloat() / startH.coerceAtLeast(1).toFloat()
+                    val unifiedScale = (scaleX + scaleY) * 0.5f
+
+                    val maxScaleByW = maxW.toFloat() / startW.coerceAtLeast(1).toFloat()
+                    val maxScaleByH = maxH.toFloat() / startH.coerceAtLeast(1).toFloat()
+                    val minScale = context.dp(140f) / startW.coerceAtLeast(1).toFloat()
+                    val clampedScale = unifiedScale.coerceIn(minScale, minOf(maxScaleByW, maxScaleByH))
+
+                    val clampedW = (startW * clampedScale).toInt().coerceIn(context.dpInt(140f), maxW)
+                    val clampedH = (clampedW * aspect).toInt().coerceIn(context.dpInt(210f), maxH)
 
                     layoutParams.width = clampedW
                     layoutParams.height = clampedH
@@ -806,7 +817,7 @@ class HyperFloatingWindow(
                     }
                     updateWindowLayoutSafe()
 
-                    val wantMini = rawNewW < miniSnapThresholdW
+                    val wantMini = clampedW < miniSnapThresholdW
                     if (wantMini != shrinkToMiniReady) {
                         shrinkToMiniReady = wantMini
                         if (wantMini) {
@@ -842,8 +853,9 @@ class HyperFloatingWindow(
                         }
                         enterMiniMode(corner)
                     } else {
+                        val aspect = (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(1.45f, 1.85f)
                         val finalW = layoutParams.width.coerceAtLeast(minW)
-                        val finalH = layoutParams.height.coerceAtLeast(minH)
+                        val finalH = (finalW * aspect).toInt().coerceAtLeast(minH)
                         savedFloatX = layoutParams.x
                         savedFloatY = layoutParams.y
                         savedFloatW = finalW

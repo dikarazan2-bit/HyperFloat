@@ -5,14 +5,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -30,10 +33,11 @@ import kotlin.math.abs
 /**
  * Authentic Xiaomi HyperOS Smart Sidebar (Bilah Sisi Pintar).
  *
- * - Subtle edge indicator pill anchored to left or right edge
- * - Long-press to reposition vertically along the edge
- * - Swipe inward (or tap) to open frosted-glass blurred floating dock
- * - Shows built-in HyperOS quick tools + user's pinned/favorite installed Android apps
+ * - Ultra-clean edge indicator pill that auto-fades when idle and hides while panel is open
+ * - Long-press handle to reposition vertically along screen edge
+ * - Swipe inward (or tap) to slide open frosted vertical capsule clipped cleanly to 30dp radius
+ * - Real installed/pinned Android apps prioritized at top with smooth squircle icons & ellipsized labels
+ * - Compact built-in quick tools + Settings button cleanly grouped at bottom
  */
 @SuppressLint("ClickableViewAccessibility")
 class HyperSmartSidebar(
@@ -48,23 +52,25 @@ class HyperSmartSidebar(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    // Edge Handle View
     private val handleRoot = FrameLayout(context)
     private val handlePill = View(context)
 
+    private val autoFadeHandleRunnable = Runnable {
+        handlePill.animate().alpha((prefs.sidebarOpacity * 0.45f).coerceIn(0.22f, 0.55f)).setDuration(360).start()
+    }
+
     private val handleParams = WindowManager.LayoutParams(
         context.dpInt(18f),
-        context.dpInt(78f),
+        context.dpInt(80f),
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT
     )
 
-    // Expanded Frosted Panel View
     private val panelRoot = FrameLayout(context)
     private val panelParams = WindowManager.LayoutParams(
-        context.dpInt(72f),
+        context.dpInt(82f),
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -80,11 +86,11 @@ class HyperSmartSidebar(
     private fun screenHeight(): Int = context.resources.displayMetrics.heightPixels
 
     private fun buildHandleView() {
-        val pillW = context.dpInt(4.5f)
-        val pillH = context.dpInt(56f)
+        val pillW = context.dpInt(4f)
+        val pillH = context.dpInt(60f)
         handlePill.background = createGlassDrawable(
-            fillColor = Color.argb(180, 238, 242, 250),
-            strokeColor = Color.argb(95, 20, 24, 34),
+            fillColor = Color.argb(215, 244, 247, 252),
+            strokeColor = Color.argb(105, 16, 20, 28),
             strokeWidthPx = context.dpInt(0.8f),
             cornerRadiusPx = context.dp(3f)
         )
@@ -92,6 +98,12 @@ class HyperSmartSidebar(
             handlePill,
             FrameLayout.LayoutParams(pillW, pillH, Gravity.CENTER)
         )
+    }
+
+    private fun wakeHandleAndScheduleFade() {
+        mainHandler.removeCallbacks(autoFadeHandleRunnable)
+        handlePill.animate().alpha(prefs.sidebarOpacity.coerceIn(0.5f, 1f)).setDuration(120).start()
+        mainHandler.postDelayed(autoFadeHandleRunnable, 2600L)
     }
 
     private fun setupHandleGestures() {
@@ -110,6 +122,7 @@ class HyperSmartSidebar(
         handleRoot.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    wakeHandleAndScheduleFade()
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startY = handleParams.y
@@ -132,7 +145,7 @@ class HyperSmartSidebar(
                         runCatching { windowManager.updateViewLayout(handleRoot, handleParams) }
                     } else if (!swipedOpen) {
                         val swipeInward = if (prefs.sidebarSide == SidebarSide.RIGHT) -dx else dx
-                        if (swipeInward > context.dp(18f)) {
+                        if (swipeInward > context.dp(16f)) {
                             swipedOpen = true
                             openPanel()
                         }
@@ -170,6 +183,7 @@ class HyperSmartSidebar(
         } else {
             runCatching { windowManager.updateViewLayout(handleRoot, handleParams) }
         }
+        wakeHandleAndScheduleFade()
     }
 
     fun updatePrefs(newPrefs: HyperPrefs) {
@@ -190,72 +204,48 @@ class HyperSmartSidebar(
         handleParams.gravity = (if (isRight) Gravity.END else Gravity.START) or Gravity.TOP
         handleParams.x = 0
         handleParams.y = (screenHeight() * prefs.sidebarYFraction).toInt()
-        handlePill.alpha = prefs.sidebarOpacity.coerceIn(0.4f, 1f)
     }
 
     fun openPanel() {
         if (panelAttached) return
         HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.LIGHT_TICK)
 
+        // Hide edge handle while panel is open so it never overlaps the sidebar capsule
+        handleRoot.visibility = View.INVISIBLE
+
         panelRoot.removeAllViews()
         val dark = prefs.darkChrome
-        val bgAlpha = (prefs.sidebarOpacity * 240).toInt().coerceIn(130, 245)
-        val fill = if (dark) Color.argb(bgAlpha, 26, 28, 34) else Color.argb(bgAlpha, 246, 248, 252)
-        val stroke = if (dark) Color.argb(55, 255, 255, 255) else Color.argb(30, 0, 0, 0)
+        val bgAlpha = (prefs.sidebarOpacity * 242).toInt().coerceIn(185, 248)
+        val fill = if (dark) Color.argb(bgAlpha, 24, 27, 35) else Color.argb(bgAlpha, 248, 250, 254)
+        val stroke = if (dark) Color.argb(52, 255, 255, 255) else Color.argb(30, 0, 0, 0)
+        val capsuleRadius = context.dp(30f)
 
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(context.dpInt(8f), context.dpInt(12f), context.dpInt(8f), context.dpInt(12f))
-            background = createGlassDrawable(fill, stroke, context.dpInt(1.2f), context.dp(28f))
+        val container = FrameLayout(context).apply {
+            background = createGlassDrawable(fill, stroke, context.dpInt(1f), capsuleRadius)
             elevation = context.dp(18f)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, capsuleRadius)
+                }
+            }
         }
 
-        // Scrollable list of applets + pinned/favorite installed apps
         val scroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(context.dpInt(16f))
+            clipToPadding = false
+            setPadding(context.dpInt(8f), context.dpInt(14f), context.dpInt(8f), context.dpInt(14f))
         }
+
         val list = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        // 1. Built-in HyperOS Quick Tools (always available, zero-Shizuku instant floating)
-        val appletColors = mapOf(
-            AppletType.BROWSER to Color.parseColor("#0D84FF"),
-            AppletType.NOTES to Color.parseColor("#FF9F0A"),
-            AppletType.CALCULATOR to Color.parseColor("#30D158")
-        )
-        val appletBadges = mapOf(
-            AppletType.BROWSER to "WEB",
-            AppletType.NOTES to "NOTE",
-            AppletType.CALCULATOR to "123"
-        )
-        AppletType.entries.forEach { applet ->
-            list.addView(
-                createAppletRow(
-                    badgeText = appletBadges[applet] ?: "APP",
-                    badgeColor = appletColors[applet] ?: Color.parseColor("#0D84FF"),
-                    label = applet.title.removePrefix("Hyper "),
-                    dark = dark
-                ) {
-                    closePanel()
-                    onLaunchTarget(LaunchTarget.BuiltInApplet(applet))
-                }
-            )
-        }
-
-        // Divider
-        val divider = View(context).apply {
-            setBackgroundColor(if (dark) Color.argb(42, 255, 255, 255) else Color.argb(28, 0, 0, 0))
-            layoutParams = LinearLayout.LayoutParams(context.dpInt(36f), context.dpInt(1f)).apply {
-                topMargin = context.dpInt(6f)
-                bottomMargin = context.dpInt(8f)
-            }
-        }
-        list.addView(divider)
-
-        // 2. Installed Apps (pinned first, or top launchable apps)
+        // 1. User's Installed / Pinned Android Apps FIRST (just like authentic Xiaomi HyperOS!)
         val apps = loadSidebarApps()
         apps.forEach { app ->
             list.addView(
@@ -266,13 +256,44 @@ class HyperSmartSidebar(
             )
         }
 
-        // 3. Settings shortcut at bottom
+        // Subtle divider between installed apps and built-in quick tools
+        val divider = View(context).apply {
+            setBackgroundColor(if (dark) Color.argb(46, 255, 255, 255) else Color.argb(30, 0, 0, 0))
+            layoutParams = LinearLayout.LayoutParams(context.dpInt(38f), context.dpInt(1f)).apply {
+                topMargin = context.dpInt(6f)
+                bottomMargin = context.dpInt(8f)
+            }
+        }
+        list.addView(divider)
+
+        // 2. Built-in Instant Floating Applets (clean subtle tinted icons)
+        val appletMeta = listOf(
+            Triple(AppletType.BROWSER, "🌐", Color.parseColor("#0D84FF")),
+            Triple(AppletType.NOTES, "✎", Color.parseColor("#FF9F0A")),
+            Triple(AppletType.CALCULATOR, "±", Color.parseColor("#30D158"))
+        )
+        appletMeta.forEach { (applet, symbol, color) ->
+            list.addView(
+                createQuickToolRow(
+                    symbol = symbol,
+                    accentColor = color,
+                    label = applet.title.removePrefix("Hyper "),
+                    dark = dark
+                ) {
+                    closePanel()
+                    onLaunchTarget(LaunchTarget.BuiltInApplet(applet))
+                }
+            )
+        }
+
+        // 3. Edit / Add Apps shortcut (+) at bottom just like HyperOS Sidebar
         list.addView(
-            createAppletRow(
-                badgeText = "⚙",
-                badgeColor = if (dark) Color.argb(65, 255, 255, 255) else Color.argb(40, 0, 0, 0),
+            createQuickToolRow(
+                symbol = "+",
+                accentColor = if (dark) Color.argb(50, 255, 255, 255) else Color.argb(26, 0, 0, 0),
                 label = "Atur",
-                dark = dark
+                dark = dark,
+                useSolidTint = false
             ) {
                 closePanel()
                 val intent = Intent(context, MainActivity::class.java).apply {
@@ -283,12 +304,11 @@ class HyperSmartSidebar(
         )
 
         scroll.addView(list)
-        val maxPanelH = (screenHeight() * 0.56f).toInt()
         container.addView(
             scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
             )
         )
 
@@ -309,15 +329,15 @@ class HyperSmartSidebar(
         }
 
         val isRight = prefs.sidebarSide == SidebarSide.RIGHT
+        val maxPanelH = (screenHeight() * 0.56f).toInt()
         panelParams.gravity = (if (isRight) Gravity.END else Gravity.START) or Gravity.TOP
         panelParams.x = context.dpInt(10f)
-        panelParams.y = ((screenHeight() * prefs.sidebarYFraction).toInt() - context.dpInt(120f))
-            .coerceIn(context.dpInt(56f), (screenHeight() - maxPanelH - context.dpInt(48f)).coerceAtLeast(context.dpInt(56f)))
+        panelParams.y = ((screenHeight() * prefs.sidebarYFraction).toInt() - maxPanelH / 3)
+            .coerceIn(context.dpInt(58f), (screenHeight() - maxPanelH - context.dpInt(52f)).coerceAtLeast(context.dpInt(58f)))
         panelParams.height = maxPanelH
-        applyWindowSurfaceBlur(panelParams, prefs.blurEnabled, context.dpInt(28f))
+        applyWindowSurfaceBlur(panelParams, false, 0)
 
-        // Slide-in spring feel
-        container.translationX = if (isRight) context.dp(72f) else -context.dp(72f)
+        container.translationX = if (isRight) context.dp(82f) else -context.dp(82f)
         container.alpha = 0f
 
         runCatching {
@@ -326,60 +346,29 @@ class HyperSmartSidebar(
             container.animate()
                 .translationX(0f)
                 .alpha(1f)
-                .setDuration(200)
+                .setDuration(190)
                 .start()
         }
     }
 
     fun closePanel() {
-        if (!panelAttached) return
-        runCatching { windowManager.removeViewImmediate(panelRoot) }
-        panelAttached = false
+        if (panelAttached) {
+            runCatching { windowManager.removeViewImmediate(panelRoot) }
+            panelAttached = false
+        }
+        if (handleAttached) {
+            handleRoot.visibility = View.VISIBLE
+            wakeHandleAndScheduleFade()
+        }
     }
 
     fun hideAll() {
+        mainHandler.removeCallbacks(autoFadeHandleRunnable)
         closePanel()
         if (handleAttached) {
             runCatching { windowManager.removeViewImmediate(handleRoot) }
             handleAttached = false
         }
-    }
-
-    private fun createAppletRow(
-        badgeText: String,
-        badgeColor: Int,
-        label: String,
-        dark: Boolean,
-        onClick: () -> Unit
-    ): View {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, context.dpInt(5f), 0, context.dpInt(5f))
-            setOnClickListener { onClick() }
-        }
-        val iconBox = TextView(context).apply {
-            text = badgeText
-            textSize = if (badgeText.length > 2) 10f else 15f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            paint.isFakeBoldText = true
-            background = createGlassDrawable(badgeColor, 0, 0, context.dp(14f))
-            layoutParams = LinearLayout.LayoutParams(context.dpInt(44f), context.dpInt(44f))
-        }
-        val title = TextView(context).apply {
-            text = label
-            textSize = 9.5f
-            maxLines = 1
-            gravity = Gravity.CENTER
-            setTextColor(if (dark) Color.argb(215, 240, 244, 250) else Color.argb(215, 28, 32, 40))
-            layoutParams = LinearLayout.LayoutParams(context.dpInt(56f), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dpInt(3f)
-            }
-        }
-        row.addView(iconBox)
-        row.addView(title)
-        return row
     }
 
     private fun createAppIconRow(
@@ -391,27 +380,75 @@ class HyperSmartSidebar(
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, context.dpInt(5f), 0, context.dpInt(5f))
+            setPadding(0, context.dpInt(5f), 0, context.dpInt(6f))
             setOnClickListener { onClick() }
         }
+        val squircleRadius = context.dp(13f)
         val iv = ImageView(context).apply {
             setImageDrawable(icon)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, squircleRadius)
+                }
+            }
             layoutParams = LinearLayout.LayoutParams(context.dpInt(44f), context.dpInt(44f))
         }
-        val title = TextView(context).apply {
-            text = label
-            textSize = 9.5f
-            maxLines = 1
-            gravity = Gravity.CENTER
-            setTextColor(if (dark) Color.argb(215, 240, 244, 250) else Color.argb(215, 28, 32, 40))
-            layoutParams = LinearLayout.LayoutParams(context.dpInt(56f), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = context.dpInt(3f)
-            }
-        }
+        val title = createCleanLabel(label, dark)
         row.addView(iv)
         row.addView(title)
         return row
+    }
+
+    private fun createQuickToolRow(
+        symbol: String,
+        accentColor: Int,
+        label: String,
+        dark: Boolean,
+        useSolidTint: Boolean = true,
+        onClick: () -> Unit
+    ): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, context.dpInt(5f), 0, context.dpInt(6f))
+            setOnClickListener { onClick() }
+        }
+        val bgColor = if (useSolidTint) {
+            Color.argb(46, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+        } else {
+            accentColor
+        }
+        val fgColor = if (useSolidTint) accentColor else if (dark) Color.WHITE else Color.parseColor("#1D2129")
+
+        val iconBox = TextView(context).apply {
+            text = symbol
+            textSize = 18f
+            setTextColor(fgColor)
+            gravity = Gravity.CENTER
+            paint.isFakeBoldText = true
+            background = createGlassDrawable(bgColor, 0, 0, context.dp(13f))
+            layoutParams = LinearLayout.LayoutParams(context.dpInt(44f), context.dpInt(44f))
+        }
+        val title = createCleanLabel(label, dark)
+        row.addView(iconBox)
+        row.addView(title)
+        return row
+    }
+
+    private fun createCleanLabel(textValue: String, dark: Boolean): TextView {
+        return TextView(context).apply {
+            text = textValue
+            textSize = 9.5f
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setTextColor(if (dark) Color.argb(225, 240, 244, 250) else Color.argb(220, 28, 32, 40))
+            layoutParams = LinearLayout.LayoutParams(context.dpInt(64f), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dpInt(3f)
+            }
+        }
     }
 
     private data class SidebarAppEntry(
@@ -438,7 +475,7 @@ class HyperSmartSidebar(
             resolved
                 .filter { it.activityInfo.packageName != context.packageName }
                 .sortedBy { it.loadLabel(pm).toString().lowercase() }
-                .take(8)
+                .take(10)
         }
 
         return chosen.mapNotNull { ri ->

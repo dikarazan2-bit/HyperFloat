@@ -81,20 +81,18 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return -1
 
         val flagSupportsTouch = 1 shl 6 // VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
-        val flagRotatesWithContent = 1 shl 7 // VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT
         val flagDestroyOnRemoval = 1 shl 8 // VIRTUAL_DISPLAY_FLAG_DESTROY_CONTENT_ON_REMOVAL
-        val flagShouldShowSysDecor = 1 shl 9 // VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS
         val flagTrusted = 1 shl 10 // VIRTUAL_DISPLAY_FLAG_TRUSTED
         val flagOwnDisplayGroup = 1 shl 11 // VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP
         val flagAlwaysUnlocked = 1 shl 12 // VIRTUAL_DISPLAY_FLAG_ALWAYS_UNLOCKED
-        val flagOwnFocus = 1 shl 14 // VIRTUAL_DISPLAY_FLAG_OWN_FOCUS (Android 14–16!)
+        val flagOwnFocus = 1 shl 14 // VIRTUAL_DISPLAY_FLAG_OWN_FOCUS (Android 14–16)
 
+        // Intentionally OMIT VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS (hides status/nav bar)
+        // and OMIT VIRTUAL_DISPLAY_FLAG_ROTATES_WITH_CONTENT (prevents 90-deg sideways rotation on resize).
         val fullFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
             DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
             flagSupportsTouch or
-            flagRotatesWithContent or
             flagDestroyOnRemoval or
-            flagShouldShowSysDecor or
             flagTrusted or
             flagOwnDisplayGroup or
             flagAlwaysUnlocked or
