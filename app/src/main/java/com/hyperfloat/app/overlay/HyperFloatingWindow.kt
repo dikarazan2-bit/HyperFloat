@@ -474,7 +474,13 @@ class HyperFloatingWindow(
 
         savedFloatW = defaultW
         savedFloatH = defaultH
-        savedFloatX = ((sw - defaultW) / 2 + offsetPx).safeCoerceIn(marginX, sw - defaultW - marginX)
+        // In Landscape (e.g. gaming), spawn on the LEFT side just like Xiaomi HyperOS!
+        val initialX = if (isLandscape) {
+            context.dpInt(28f) + offsetPx
+        } else {
+            (sw - defaultW) / 2 + offsetPx
+        }
+        savedFloatX = initialX.safeCoerceIn(marginX, sw - defaultW - marginX)
         savedFloatY = (if (isLandscape) (sh - defaultH) / 2 + offsetPx else (sh - defaultH) / 3 + offsetPx)
             .safeCoerceIn(marginTop, sh - defaultH - marginBottom)
 
@@ -842,13 +848,8 @@ class HyperFloatingWindow(
                         shrinkToMiniReady = wantMini
                         if (wantMini) {
                             HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.THRESHOLD_CROSS)
-                            val targetCorner = if (layoutParams.x + layoutParams.width / 2 < sw / 2) {
-                                MiniCorner.TOP_LEFT
-                            } else {
-                                MiniCorner.TOP_RIGHT
-                            }
                             dropZoneOverlay.show(
-                                HyperDropZoneOverlay.Cue.GhostRect(computeMiniBounds(targetCorner), "Mini Window")
+                                HyperDropZoneOverlay.Cue.GhostRect(computeMiniBounds(MiniCorner.TOP_RIGHT), "Mini Window")
                             )
                         } else {
                             dropZoneOverlay.hide()
@@ -866,12 +867,7 @@ class HyperFloatingWindow(
                         savedFloatY = startY
                         savedFloatW = startW
                         savedFloatH = startH
-                        val corner = if (layoutParams.x + layoutParams.width / 2 < screenWidth() / 2) {
-                            MiniCorner.TOP_LEFT
-                        } else {
-                            MiniCorner.TOP_RIGHT
-                        }
-                        enterMiniMode(corner)
+                        enterMiniMode(MiniCorner.TOP_RIGHT)
                     } else {
                         val aspect = (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(1.45f, 1.85f)
                         val finalW = layoutParams.width.coerceAtLeast(minW)
@@ -1271,12 +1267,86 @@ class HyperFloatingWindow(
             .start()
     }
 
+    fun onScreenConfigurationChanged() {
+        if (!attached) return
+        boundsSpring.cancel()
+        val sw = screenWidth()
+        val sh = screenHeight()
+        val isLandscape = sw > sh
+
+        // Re-compute safe floating bounds for the new orientation so nothing goes off-screen
+        val newFloatW: Int
+        val newFloatH: Int
+        if (isLandscape) {
+            val maxH = (sh - context.dpInt(28f)).coerceAtLeast(context.dpInt(180f))
+            newFloatH = (sh * 0.82f).toInt().safeCoerceIn(context.dpInt(220f), maxH)
+            val maxW = (sw * 0.44f).toInt().coerceAtLeast(context.dpInt(170f))
+            newFloatW = (newFloatH * 0.62f).toInt().safeCoerceIn(context.dpInt(175f), maxW)
+        } else {
+            val maxW = (sw - context.dpInt(24f)).coerceAtLeast(context.dpInt(200f))
+            val maxH = (sh - context.dpInt(120f)).coerceAtLeast(context.dpInt(280f))
+            newFloatW = (sw * 0.74f).toInt().safeCoerceIn(context.dpInt(248f), minOf(context.dpInt(360f), maxW))
+            newFloatH = (sh * 0.56f).toInt().safeCoerceIn(context.dpInt(360f), minOf(context.dpInt(580f), maxH))
+        }
+
+        val marginX = context.dpInt(10f)
+        val marginTop = if (isLandscape) context.dpInt(14f) else context.dpInt(44f)
+        val marginBottom = if (isLandscape) context.dpInt(14f) else context.dpInt(56f)
+
+        savedFloatW = newFloatW
+        savedFloatH = newFloatH
+        val targetFloatX = if (isLandscape) context.dpInt(28f) else (sw - newFloatW) / 2
+        val targetFloatY = if (isLandscape) (sh - newFloatH) / 2 else (sh - newFloatH) / 3
+        savedFloatX = targetFloatX.safeCoerceIn(marginX, sw - newFloatW - marginX)
+        savedFloatY = targetFloatY.safeCoerceIn(marginTop, sh - newFloatH - marginBottom)
+
+        when (mode) {
+            WindowMode.FLOATING -> {
+                boundsSpring.animateTo(
+                    layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
+                    savedFloatX, savedFloatY, savedFloatW, savedFloatH,
+                    preset = prefs.springPreset
+                ) {
+                    contentHost.onResized(savedFloatW, savedFloatH)
+                }
+            }
+            WindowMode.MINI -> {
+                val rect = computeMiniBounds(assignedMiniCorner)
+                boundsSpring.animateTo(
+                    layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
+                    rect.left.toInt(), rect.top.toInt(), rect.width().toInt(), rect.height().toInt(),
+                    preset = prefs.springPreset
+                )
+            }
+            WindowMode.DOCKED_LEFT, WindowMode.DOCKED_RIGHT -> {
+                val leftSide = mode == WindowMode.DOCKED_LEFT
+                val tabW = context.dpInt(58f)
+                val tabH = context.dpInt(56f)
+                val tx = if (leftSide) 0 else sw - tabW
+                val yMin = if (isLandscape) context.dpInt(18f) else context.dpInt(72f)
+                val yMax = sh - tabH - yMin
+                val ty = layoutParams.y.safeCoerceIn(yMin, yMax)
+                boundsSpring.animateTo(
+                    layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
+                    tx, ty, tabW, tabH,
+                    preset = prefs.springPreset
+                )
+            }
+        }
+    }
+
     private fun computeMiniBounds(corner: MiniCorner): RectF {
         val sw = screenWidth().toFloat()
         val sh = screenHeight().toFloat()
         val isLandscapeScreen = sw > sh
-        val miniW = context.dp(if (isLandscapeScreen) 86f else 98f)
-        val miniH = context.dp(if (isLandscapeScreen) 148f else 174f)
+        // Match the floating window's exact aspect ratio so the miniature live preview has zero distortion
+        val floatAspect = if (savedFloatW > 0 && savedFloatH > 0) {
+            (savedFloatH.toFloat() / savedFloatW.toFloat()).coerceIn(1.45f, 1.85f)
+        } else {
+            1.65f
+        }
+        val miniH = context.dp(if (isLandscapeScreen) 152f else 174f)
+        val miniW = (miniH / floatAspect).coerceAtLeast(context.dp(82f))
         val marginX = context.dp(14f)
         val marginTop = context.dp(if (isLandscapeScreen) 16f else 56f)
         val marginBottom = context.dp(if (isLandscapeScreen) 20f else 96f)

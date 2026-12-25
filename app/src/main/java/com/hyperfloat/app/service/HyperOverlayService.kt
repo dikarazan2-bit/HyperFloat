@@ -136,6 +136,14 @@ class HyperOverlayService : Service() {
         if (Settings.canDrawOverlays(this)) {
             smartSidebar.closePanel()
             smartSidebar.showHandle()
+            hyperWindowManager.onScreenConfigurationChanged()
+            // Re-run once after Android finishes rotation animation so WindowMetrics is guaranteed settled
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (Settings.canDrawOverlays(this)) {
+                    smartSidebar.showHandle()
+                    hyperWindowManager.onScreenConfigurationChanged()
+                }
+            }, 160L)
         }
     }
 

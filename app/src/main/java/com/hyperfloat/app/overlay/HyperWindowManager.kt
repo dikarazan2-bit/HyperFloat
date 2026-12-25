@@ -167,6 +167,10 @@ class HyperWindowManager(
         }
     }
 
+    fun onScreenConfigurationChanged() {
+        windows.forEach { it.onScreenConfigurationChanged() }
+    }
+
     fun closeWindow(windowId: String) {
         val idx = windows.indexOfFirst { it.windowId == windowId }
         if (idx >= 0) {
