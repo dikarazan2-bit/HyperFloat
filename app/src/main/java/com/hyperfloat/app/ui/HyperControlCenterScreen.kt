@@ -482,6 +482,53 @@ private fun HomeTab(
                 }
             }
         }
+
+        // System Freeform Replacer (Lunaris OS / LMOFreeform LSPosed Hook + QS Tile)
+        item {
+            val lsposedActive = remember { com.hyperfloat.app.xposed.HyperXposedStatus.isModuleActive() }
+            SectionTitle("Ganti Freeform Sistem (Lunaris OS / LMOFreeform)")
+            Spacer(modifier = Modifier.height(8.dp))
+            HyperCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (lsposedActive) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = if (lsposedActive) HyperGreen else HyperOrange,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (lsposedActive) "Hook LSPosed Aktif ✓" else "Hook LSPosed Belum Aktif",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (lsposedActive) HyperGreen else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (lsposedActive) {
+                                "Tombol Freeform di Recent Apps & Notifikasi kini langsung membuka HyperFloat (0ms)."
+                            } else {
+                                "Buka LSPosed → Aktifkan HyperFloat → Centang: LMOFreeform (com.libremobileos.freeform), Launcher3, & SystemUI → Reboot."
+                            },
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                HyperDivider()
+                Text(
+                    text = "Tip tanpa LSPosed: Tambahkan tile Quick Settings 'HyperFloat' di panel notifikasi untuk langsung mengambangkan aplikasi yang sedang terbuka dalam 1 ketukan.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+        }
     }
 }
 

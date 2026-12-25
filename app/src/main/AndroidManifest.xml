@@ -88,6 +88,42 @@
             </intent-filter>
         </service>
 
+        <!-- Embedded LSPosed / Xposed Module Metadata (Lunaris OS / LMOFreeform Replacer) -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="Ganti tombol Freeform bawaan sistem (LMOFreeform / Lunaris OS) di Recents &amp; Notifikasi langsung dengan HyperOS 2.0 Floating Window" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
+        <!-- Receives redirected system Freeform launches from LSPosed / LMOFreeform -->
+        <receiver
+            android:name=".service.LmoFreeformRedirectReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.hyperfloat.action.EXTERNAL_LAUNCH_FLOATING" />
+                <action android:name="com.libremobileos.freeform.START_FREEFORM" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Quick Settings Tile to float the active app in 1 tap (works with or without LSPosed) -->
+        <service
+            android:name=".service.HyperFloatTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_hyperfloat"
+            android:label="HyperFloat"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Privileged RootService (libsu) for Root-priority VirtualDisplay, Touch Injection & Game Turbo -->
         <service
             android:name=".root.HyperRootDisplayService"

@@ -76,6 +76,9 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
 
+    // Embedded LSPosed / Xposed hook (compileOnly -> 0 bytes overhead when LSPosed not installed)
+    compileOnly("de.robv.android.xposed:api:82")
+
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
