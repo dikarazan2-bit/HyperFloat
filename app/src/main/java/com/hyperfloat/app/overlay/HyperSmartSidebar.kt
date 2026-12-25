@@ -83,7 +83,8 @@ class HyperSmartSidebar(
         setupHandleGestures()
     }
 
-    private fun screenHeight(): Int = context.resources.displayMetrics.heightPixels
+    private fun screenWidth(): Int = windowManager.screenSizePx(context).first
+    private fun screenHeight(): Int = windowManager.screenSizePx(context).second
 
     private fun buildHandleView() {
         val pillW = context.dpInt(4f)
@@ -139,9 +140,9 @@ class HyperSmartSidebar(
                     }
                     if (longPressed) {
                         val sh = screenHeight()
-                        val minY = (sh * 0.12f).toInt()
+                        val minY = (sh * 0.10f).toInt()
                         val maxY = (sh * 0.84f).toInt()
-                        handleParams.y = (startY + dy).toInt().coerceIn(minY, maxY)
+                        handleParams.y = (startY + dy).toInt().safeCoerceIn(minY, maxY)
                         runCatching { windowManager.updateViewLayout(handleRoot, handleParams) }
                     } else if (!swipedOpen) {
                         val swipeInward = if (prefs.sidebarSide == SidebarSide.RIGHT) -dx else dx
@@ -329,11 +330,17 @@ class HyperSmartSidebar(
         }
 
         val isRight = prefs.sidebarSide == SidebarSide.RIGHT
-        val maxPanelH = (screenHeight() * 0.56f).toInt()
+        val sw = screenWidth()
+        val sh = screenHeight()
+        val isLandscape = sw > sh
+        val maxPanelH = (sh * if (isLandscape) 0.82f else 0.56f).toInt().coerceAtLeast(context.dpInt(160f))
+        val topMargin = if (isLandscape) context.dpInt(14f) else context.dpInt(58f)
+        val bottomMargin = if (isLandscape) context.dpInt(14f) else context.dpInt(52f)
+
         panelParams.gravity = (if (isRight) Gravity.END else Gravity.START) or Gravity.TOP
         panelParams.x = context.dpInt(10f)
-        panelParams.y = ((screenHeight() * prefs.sidebarYFraction).toInt() - maxPanelH / 3)
-            .coerceIn(context.dpInt(58f), (screenHeight() - maxPanelH - context.dpInt(52f)).coerceAtLeast(context.dpInt(58f)))
+        panelParams.y = (if (isLandscape) (sh - maxPanelH) / 2 else (sh * prefs.sidebarYFraction).toInt() - maxPanelH / 3)
+            .safeCoerceIn(topMargin, sh - maxPanelH - bottomMargin)
         panelParams.height = maxPanelH
         applyWindowSurfaceBlur(panelParams, false, 0)
 

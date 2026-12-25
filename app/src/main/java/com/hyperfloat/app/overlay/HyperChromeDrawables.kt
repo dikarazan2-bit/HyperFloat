@@ -16,6 +16,20 @@ fun Context.dp(value: Float): Float =
 
 fun Context.dpInt(value: Float): Int = dp(value).toInt()
 
+fun Int.safeCoerceIn(min: Int, max: Int): Int = coerceIn(min, max.coerceAtLeast(min))
+
+fun Float.safeCoerceIn(min: Float, max: Float): Float = coerceIn(min, max.coerceAtLeast(min))
+
+fun WindowManager.screenSizePx(context: Context): Pair<Int, Int> {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val bounds = currentWindowMetrics.bounds
+        bounds.width().coerceAtLeast(1) to bounds.height().coerceAtLeast(1)
+    } else {
+        val dm = context.resources.displayMetrics
+        dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+    }
+}
+
 fun createGlassDrawable(
     fillColor: Int,
     strokeColor: Int,

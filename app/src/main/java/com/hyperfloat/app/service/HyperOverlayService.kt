@@ -131,6 +131,14 @@ class HyperOverlayService : Service() {
         super.onDestroy()
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (Settings.canDrawOverlays(this)) {
+            smartSidebar.closePanel()
+            smartSidebar.showHandle()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun startForegroundCompat() {
