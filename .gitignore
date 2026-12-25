@@ -9,4 +9,5 @@
 .externalNativeBuild
 .cxx
 *.jks
+!app/hyperfloat-signing.jks
 *.keystore

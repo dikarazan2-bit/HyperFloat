@@ -12,17 +12,30 @@ android {
         applicationId = "com.hyperfloat.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.0.0-hyperos"
+        versionCode = 2
+        versionName = "2.1.0-hyperos"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    signingConfigs {
+        create("hyperfloat") {
+            storeFile = file("hyperfloat-signing.jks")
+            storePassword = "hyperfloat"
+            keyAlias = "hyperfloat"
+            keyPassword = "hyperfloat"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("hyperfloat")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("hyperfloat")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -46,9 +59,30 @@ android {
     }
 
     packaging {
-        resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        jniLibs {
+            // Keep .so uncompressed & page-aligned inside APK so /system/priv-app loads cleanly without lib/ extraction
+            useLegacyPackaging = false
         }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL.2.1}"
+        }
+    }
+}
+
+tasks.register<Zip>("packageKernelSuModule") {
+    group = "build"
+    description = "Packages HyperFloat as a systemless KernelSU / Magisk / APatch /system/priv-app module ZIP"
+    dependsOn("assembleDebug")
+
+    archiveFileName.set("HyperFloat-KernelSU-Module.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("outputs/module"))
+
+    from(rootProject.file("magisk-module")) {
+        exclude("**/.DS_Store")
+    }
+    from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")) {
+        into("system/priv-app/HyperFloat")
+        rename { "HyperFloat.apk" }
     }
 }
 

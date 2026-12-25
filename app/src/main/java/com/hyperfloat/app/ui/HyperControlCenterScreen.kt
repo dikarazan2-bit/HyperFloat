@@ -480,6 +480,23 @@ private fun HomeTab(
                         onClick = onRequestNotif
                     )
                 }
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val isSystemPrivApp = remember(ctx) {
+                    val info = ctx.applicationInfo
+                    val isSys = (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                    val isPriv = info.sourceDir.orEmpty().contains("priv-app")
+                    isSys && isPriv
+                }
+                if (isSystemPrivApp) {
+                    HyperDivider()
+                    PermissionRow(
+                        title = "Mode System Priv-App",
+                        subtitle = "Terpasang di /system/priv-app via Modul KernelSU — izin otomatis aktif",
+                        granted = true,
+                        actionLabel = "System",
+                        onClick = {}
+                    )
+                }
             }
         }
 

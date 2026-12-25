@@ -24,13 +24,19 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Build Debug APK & KernelSU System Module ZIP
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew packageKernelSuModule --no-daemon
 
       - name: Upload HyperFloat Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: HyperFloat-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload HyperFloat KernelSU / Magisk System Module ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperFloat-KernelSU-Module
+          path: app/build/outputs/module/HyperFloat-KernelSU-Module.zip
