@@ -71,6 +71,7 @@ import com.hyperfloat.app.gameturbo.GamePerformanceMode
 import com.hyperfloat.app.gameturbo.GameSessionController
 import com.hyperfloat.app.gameturbo.GameTurboPrefs
 import com.hyperfloat.app.gameturbo.GameTurboPrefsStore
+import com.hyperfloat.app.gameturbo.GameViewMode
 import com.hyperfloat.app.gameturbo.HyperNotificationListener
 import com.hyperfloat.app.model.InstalledAppInfo
 import com.hyperfloat.app.service.HyperOverlayService
@@ -367,6 +368,83 @@ fun GameTurboTab(
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = HyperBlue, modifier = Modifier.size(18.dp))
                         }
                     }
+                }
+            }
+        }
+
+        // 3.5. KAMERA LUAS / TABLET VIEW (IPAD VIEW - ROOT WM SIZE)
+        item {
+            GtSectionTitle("Kamera Luas / Tablet View (iPad View)")
+            Spacer(modifier = Modifier.height(8.dp))
+            GtCard {
+                Text(
+                    text = "Rasio Layar Saat Bermain (Tombol Tetap 1:1)",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "Menyesuaikan lebar rasio (1080p native) agar kamera game seperti MLBB otomatis lebih jauh ala tablet/iPad tanpa mengecilkan ukuran tombol, lebih ringan di GPU, dan otomatis normal saat keluar game.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GameViewMode.entries.forEach { vm ->
+                        FilterChip(
+                            selected = gtPrefs.viewMode == vm,
+                            onClick = { updateGt { it.copy(viewMode = vm) } },
+                            label = { Text(vm.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+                Text(
+                    text = "Aktif: ${gtPrefs.viewMode.label} — ${gtPrefs.viewMode.description}",
+                    fontSize = 11.5.sp,
+                    color = if (gtPrefs.viewMode != GameViewMode.DEFAULT) HyperBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+
+                GtDivider()
+
+                GtToggle(
+                    title = "Kustom DPI Saat Bermain (Opsional)",
+                    subtitle = "Biarkan nonaktif (Asli) agar ukuran tombol & overlay tetap 1:1",
+                    checked = gtPrefs.gameDpiOverride > 0
+                ) { enabled ->
+                    updateGt { it.copy(gameDpiOverride = if (enabled) 420 else 0) }
+                }
+
+                if (gtPrefs.gameDpiOverride > 0) {
+                    GtSlider(
+                        title = "DPI Game",
+                        valueText = "${gtPrefs.gameDpiOverride} dpi",
+                        value = gtPrefs.gameDpiOverride.toFloat(),
+                        range = 280f..540f
+                    ) { v ->
+                        updateGt { it.copy(gameDpiOverride = (v.roundToInt() / 10) * 10) }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        updateGt { it.copy(viewMode = GameViewMode.DEFAULT, gameDpiOverride = 0) }
+                        scope.launch(Dispatchers.IO) {
+                            val ok = GameSessionController.resetDisplayOverrideStatic()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Resolusi & DPI layar dikembalikan normal!" else "Preferensi direset (butuh Root/Shizuku untuk reset layar)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Reset Layar Normal Sekarang", fontSize = 12.sp)
                 }
             }
         }

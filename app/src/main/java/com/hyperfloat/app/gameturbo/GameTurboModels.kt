@@ -67,6 +67,19 @@ data class GameSessionSummary(
     val peakTempC: Float
 )
 
+enum class GameViewMode(
+    val label: String,
+    val shortLabel: String,
+    val aspectRatio: Float,
+    val description: String
+) {
+    DEFAULT("Asli", "Asli", 0f, "Rasio bawaan HP"),
+    WIDE_16_9("16:9 Wide", "16:9", 16f / 9f, "Sedikit lebih luas, minim black bar"),
+    TABLET_16_10("16:10 Tablet", "16:10", 16f / 10f, "Kamera luas seimbang ala tablet"),
+    PRO_3_2("3:2 Pro", "3:2", 3f / 2f, "Kamera lebih jauh untuk MOBA"),
+    IPAD_4_3("4:3 iPad View", "4:3", 4f / 3f, "Kamera paling jauh ala iPad")
+}
+
 data class GameTurboPrefs(
     val enabled: Boolean = true,
     val autoDetectGames: Boolean = true,
@@ -89,6 +102,8 @@ data class GameTurboPrefs(
     val showPostGameSummary: Boolean = true,
     val refreshRateLockHz: Int = 0, // 0 = Auto, 60, 90, 120
     val useAngleDriver: Boolean = false,
+    val viewMode: GameViewMode = GameViewMode.DEFAULT,
+    val gameDpiOverride: Int = 0, // 0 = Asli (tombol 1:1), 280..540 = custom DPI saat bermain
     val crosshair: CrosshairConfig = CrosshairConfig(),
     val tapMappingsByPackage: Map<String, List<TapMappingPoint>> = emptyMap()
 )
@@ -118,12 +133,19 @@ class GameTurboPrefsStore(context: Context) {
             CrosshairStyle.valueOf(prefs.getString(KEY_CROSS_STYLE, CrosshairStyle.CROSS.name)!!)
         }.getOrDefault(CrosshairStyle.CROSS)
 
+        val viewMode = runCatching {
+            GameViewMode.valueOf(prefs.getString(KEY_VIEW_MODE, GameViewMode.DEFAULT.name)!!)
+        }.getOrDefault(GameViewMode.DEFAULT)
+
         val customGames = (prefs.getString(KEY_CUSTOM_GAMES, "") ?: "")
             .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val excludedGames = (prefs.getString(KEY_EXCLUDED_GAMES, "") ?: "")
             .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 
         val mappings = parseTapMappings(prefs.getString(KEY_TAP_MAPPINGS, "{}") ?: "{}")
+
+        val rawGameDpi = prefs.getInt(KEY_GAME_DPI, 0)
+        val safeGameDpi = if (rawGameDpi <= 0) 0 else rawGameDpi.coerceIn(280, 540)
 
         return GameTurboPrefs(
             enabled = prefs.getBoolean(KEY_ENABLED, true),
@@ -147,6 +169,8 @@ class GameTurboPrefsStore(context: Context) {
             showPostGameSummary = prefs.getBoolean(KEY_POST_SUMMARY, true),
             refreshRateLockHz = prefs.getInt(KEY_RR_LOCK, 0),
             useAngleDriver = prefs.getBoolean(KEY_USE_ANGLE, false),
+            viewMode = viewMode,
+            gameDpiOverride = safeGameDpi,
             crosshair = CrosshairConfig(
                 enabled = prefs.getBoolean(KEY_CROSS_ENABLED, false),
                 style = crossStyle,
@@ -185,6 +209,8 @@ class GameTurboPrefsStore(context: Context) {
             .putBoolean(KEY_POST_SUMMARY, next.showPostGameSummary)
             .putInt(KEY_RR_LOCK, next.refreshRateLockHz)
             .putBoolean(KEY_USE_ANGLE, next.useAngleDriver)
+            .putString(KEY_VIEW_MODE, next.viewMode.name)
+            .putInt(KEY_GAME_DPI, if (next.gameDpiOverride <= 0) 0 else next.gameDpiOverride.coerceIn(280, 540))
             .putBoolean(KEY_CROSS_ENABLED, next.crosshair.enabled)
             .putString(KEY_CROSS_STYLE, next.crosshair.style.name)
             .putFloat(KEY_CROSS_SIZE, next.crosshair.sizeDp)
@@ -264,6 +290,8 @@ class GameTurboPrefsStore(context: Context) {
         private const val KEY_POST_SUMMARY = "gt_post_summary"
         private const val KEY_RR_LOCK = "gt_rr_lock"
         private const val KEY_USE_ANGLE = "gt_use_angle"
+        private const val KEY_VIEW_MODE = "gt_view_mode"
+        private const val KEY_GAME_DPI = "gt_game_dpi"
         private const val KEY_CROSS_ENABLED = "gt_cross_enabled"
         private const val KEY_CROSS_STYLE = "gt_cross_style"
         private const val KEY_CROSS_SIZE = "gt_cross_size"

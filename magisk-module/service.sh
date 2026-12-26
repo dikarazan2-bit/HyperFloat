@@ -12,6 +12,13 @@ while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$TRIES" -lt 45 ]; do
   TRIES=$((TRIES + 1))
 done
 
+# 1b. Safety reset if device rebooted while Game Turbo Tablet/iPad View was active
+if [ -f /data/local/tmp/.hyperfloat_wm_override ]; then
+  wm size reset >/dev/null 2>&1
+  wm density reset >/dev/null 2>&1
+  rm -f /data/local/tmp/.hyperfloat_wm_override >/dev/null 2>&1
+fi
+
 # 2. Wait for FBE user 0 unlock (/sdcard/Android readable, max 120s) so settings/appops/pm persist cleanly!
 TRIES=0
 while [ ! -d "/sdcard/Android" ] && [ "$TRIES" -lt 60 ]; do

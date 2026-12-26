@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class ActiveGameSession(
     val packageName: String,
@@ -36,14 +37,16 @@ private data class SavedSystemSnapshot(
     val bypassCharge: String,
     val peakRefreshRate: String,
     val minRefreshRate: String,
-    val dndPrevFilter: Int
+    val dndPrevFilter: Int,
+    val prevOverrideSize: String = "",
+    val prevOverrideDensity: String = ""
 )
 
 /**
  * Orchestrates the entire HyperOS Game Turbo lifecycle:
  * - Auto-detects foreground game launch / exit via Root/Shizuku (or Accessibility)
  * - Snapshots pre-game system state, applies all GameSpace tweaks, and restores cleanly on exit
- * - Manages Floating FPS, Crosshair, Danmaku, Call Overlay, Key Mapper, Heat Warning & Post-Game Summary
+ * - Manages Tablet/iPad View (wm size aspect ratio), Floating FPS, Crosshair, Danmaku, Call Overlay, Key Mapper & Post-Game Summary
  * - Provides 1-tap safe disable/restore of stock io.chaldeaprjkt.gamespace via Root!
  */
 class GameSessionController(
@@ -75,6 +78,15 @@ class GameSessionController(
     private var wakeLock: PowerManager.WakeLock? = null
     private var heatWarnedInSession = false
 
+    @Volatile
+    private var sizeOverrideApplied = false
+
+    @Volatile
+    private var densityOverrideApplied = false
+
+    private val displayOverrideApplied: Boolean
+        get() = sizeOverrideApplied || densityOverrideApplied
+
     private var onTelemetryTick: ((LiveTelemetry) -> Unit)? = null
 
     private val callMonitor = GameCallMonitor(
@@ -91,6 +103,12 @@ class GameSessionController(
 
     fun start(onTelemetryUpdate: (LiveTelemetry) -> Unit) {
         onTelemetryTick = onTelemetryUpdate
+        // Safety recovery: if a previous crash left our wm size/density override behind, restore immediately
+        scope.launch(Dispatchers.IO) {
+            runShell(
+                "if [ -f $WM_OVERRIDE_MARKER ]; then wm size reset; wm density reset; rm -f $WM_OVERRIDE_MARKER; fi"
+            )
+        }
         startObservers()
         startForegroundPolling()
     }
@@ -101,6 +119,10 @@ class GameSessionController(
         danmakuJob?.cancel()
         if (_activeSession.value != null) {
             exitGameSession(showSummary = false)
+        } else if (displayOverrideApplied) {
+            sizeOverrideApplied = false
+            densityOverrideApplied = false
+            resetDisplayOverrideStatic()
         }
         fpsOverlay.hide()
         crosshairOverlay.hide()
@@ -118,6 +140,13 @@ class GameSessionController(
         HyperNotificationListener.danmakuActive = active && prefs.danmakuEnabled
         if (active) {
             if (prefs.showFloatingFps) fpsOverlay.show() else fpsOverlay.hide()
+            scope.launch(Dispatchers.IO) {
+                if (prefs.viewMode != GameViewMode.DEFAULT || prefs.gameDpiOverride > 0) {
+                    applyDisplayOverrideInternal(prefs.viewMode, prefs.gameDpiOverride)
+                } else if (displayOverrideApplied) {
+                    restoreDisplayOverrideInternal(snapshot)
+                }
+            }
         }
     }
 
@@ -239,6 +268,9 @@ class GameSessionController(
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             val prevDnd = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
+            val prevOverrideSize = parseWmOverrideValue(runShell("wm size"))
+            val prevOverrideDensity = parseWmOverrideValue(runShell("wm density"))
+
             snapshot = SavedSystemSnapshot(
                 autoBrightness = runShell("settings get system screen_brightness_mode"),
                 headsup = runShell("settings get global heads_up_notifications_enabled"),
@@ -246,12 +278,17 @@ class GameSessionController(
                 bypassCharge = runShell("settings get system bypass_charge_enabled"),
                 peakRefreshRate = runShell("settings get system peak_refresh_rate"),
                 minRefreshRate = runShell("settings get system min_refresh_rate"),
-                dndPrevFilter = prevDnd
+                dndPrevFilter = prevDnd,
+                prevOverrideSize = prevOverrideSize,
+                prevOverrideDensity = prevOverrideDensity
             )
 
             // Apply per-session system tweaks via Root / Shizuku
             applyGameModeCommand(packageName, prefs.defaultMode, prefs.useAngleDriver)
 
+            if (prefs.viewMode != GameViewMode.DEFAULT || prefs.gameDpiOverride > 0) {
+                applyDisplayOverrideInternal(prefs.viewMode, prefs.gameDpiOverride)
+            }
             if (prefs.disableAutoBrightness) {
                 runShell("settings put system screen_brightness_mode 0")
             }
@@ -282,7 +319,8 @@ class GameSessionController(
             }
         }
 
-        HyperNotificationListener.emitSystemBanner("Game Turbo Aktif", "$gameName • ${prefs.defaultMode.label}")
+        val viewTag = if (prefs.viewMode != GameViewMode.DEFAULT) " • ${prefs.viewMode.shortLabel}" else ""
+        HyperNotificationListener.emitSystemBanner("Game Turbo Aktif", "$gameName • ${prefs.defaultMode.label}$viewTag")
     }
 
     private fun exitGameSession(showSummary: Boolean) {
@@ -309,6 +347,9 @@ class GameSessionController(
         val saved = snapshot
         snapshot = null
         scope.launch(Dispatchers.IO) {
+            if (displayOverrideApplied) {
+                restoreDisplayOverrideInternal(saved)
+            }
             if (saved != null) {
                 restoreSetting("system", "screen_brightness_mode", saved.autoBrightness)
                 restoreSetting("global", "heads_up_notifications_enabled", saved.headsup)
@@ -493,6 +534,117 @@ class GameSessionController(
         }
     }
 
+    fun setGameViewMode(mode: GameViewMode) {
+        prefsStore.update { it.copy(viewMode = mode) }
+        val dpi = prefsStore.current.gameDpiOverride
+        scope.launch(Dispatchers.IO) {
+            if (PrivilegedBridge.getDisplayService() == null) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Butuh Root / Shizuku aktif untuk ubah rasio layar", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            if (mode == GameViewMode.DEFAULT && dpi == 0) {
+                restoreDisplayOverrideInternal(snapshot, forceReset = true)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Layar kembali normal (Asli)", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val appliedRes = applyDisplayOverrideInternal(mode, dpi)
+                withContext(Dispatchers.Main) {
+                    val msg = if (appliedRes != null) {
+                        "${mode.label} aktif ($appliedRes) • tombol tetap 1:1"
+                    } else {
+                        "${mode.label} diterapkan"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun applyDisplayOverrideInternal(mode: GameViewMode, gameDpi: Int): String? {
+        val svc = PrivilegedBridge.getDisplayService() ?: return null
+        var appliedRes: String? = null
+
+        if (mode != GameViewMode.DEFAULT) {
+            val physical = parsePhysicalDisplaySize(runShell("wm size"))
+            if (physical != null) {
+                val (physShort, physLong) = physical
+                // Keep physShort 1:1 with native panel height in landscape so UI/buttons stay 1:1 physical size
+                // and GPU renders fewer pixels (higher FPS + cooler) while widening vertical camera FoV!
+                val rawTargetLong = (physShort * mode.aspectRatio).roundToInt()
+                val evenTargetLong = ((rawTargetLong / 2) * 2).coerceIn(physShort, physLong)
+                if (evenTargetLong < physLong) {
+                    val resStr = "${physShort}x${evenTargetLong}"
+                    runCatching { svc.runShellCommand("wm size $resStr") }
+                    appliedRes = resStr
+                    sizeOverrideApplied = true
+                }
+            }
+        } else if (sizeOverrideApplied) {
+            val prevSize = snapshot?.prevOverrideSize.orEmpty()
+            if (prevSize.isBlank()) {
+                runShell("wm size reset")
+            } else {
+                runShell("wm size $prevSize")
+            }
+            sizeOverrideApplied = false
+        }
+
+        if (gameDpi > 0) {
+            val clampedDpi = gameDpi.coerceIn(280, 540)
+            runCatching { svc.runShellCommand("wm density $clampedDpi") }
+            densityOverrideApplied = true
+        } else if (densityOverrideApplied) {
+            val prevDpi = snapshot?.prevOverrideDensity.orEmpty()
+            if (prevDpi.isBlank()) {
+                runShell("wm density reset")
+            } else {
+                runShell("wm density $prevDpi")
+            }
+            densityOverrideApplied = false
+        }
+
+        if (displayOverrideApplied) {
+            runShell("touch $WM_OVERRIDE_MARKER")
+        } else {
+            runShell("rm -f $WM_OVERRIDE_MARKER")
+        }
+        return appliedRes
+    }
+
+    private fun restoreDisplayOverrideInternal(saved: SavedSystemSnapshot?, forceReset: Boolean = false) {
+        val hadSize = sizeOverrideApplied || forceReset
+        val hadDensity = densityOverrideApplied || forceReset
+        sizeOverrideApplied = false
+        densityOverrideApplied = false
+
+        val prevSize = saved?.prevOverrideSize.orEmpty()
+        val prevDpi = saved?.prevOverrideDensity.orEmpty()
+        if (hadSize) {
+            if (prevSize.isBlank()) runShell("wm size reset") else runShell("wm size $prevSize")
+        }
+        if (hadDensity) {
+            if (prevDpi.isBlank()) runShell("wm density reset") else runShell("wm density $prevDpi")
+        }
+        runShell("rm -f $WM_OVERRIDE_MARKER")
+    }
+
+    private fun parsePhysicalDisplaySize(wmSizeOutput: String): Pair<Int, Int>? {
+        val m = Regex("""Physical\s+size:\s*(\d+)x(\d+)""", RegexOption.IGNORE_CASE).find(wmSizeOutput)
+            ?: return null
+        val a = m.groupValues[1].toIntOrNull() ?: return null
+        val b = m.groupValues[2].toIntOrNull() ?: return null
+        if (a <= 0 || b <= 0) return null
+        return Pair(minOf(a, b), maxOf(a, b))
+    }
+
+    private fun parseWmOverrideValue(wmOutput: String): String {
+        val m = Regex("""Override\s+(?:size|density):\s*([0-9xX]+)""", RegexOption.IGNORE_CASE).find(wmOutput)
+        return m?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    }
+
     private fun applyGameModeCommand(pkg: String, mode: GamePerformanceMode, useAngle: Boolean) {
         runShell("cmd game mode ${mode.cmdName} $pkg")
         if (useAngle) {
@@ -545,6 +697,15 @@ class GameSessionController(
 
     companion object {
         const val STOCK_GAMESPACE_PKG = "io.chaldeaprjkt.gamespace"
+        const val WM_OVERRIDE_MARKER = "/data/local/tmp/.hyperfloat_wm_override"
+
+        fun resetDisplayOverrideStatic(): Boolean {
+            val svc = PrivilegedBridge.getDisplayService() ?: return false
+            return runCatching {
+                svc.runShellCommand("wm size reset; wm density reset; rm -f $WM_OVERRIDE_MARKER")
+                true
+            }.getOrDefault(false)
+        }
 
         fun isStockGameSpaceInstalled(context: Context): Boolean {
             return runCatching {

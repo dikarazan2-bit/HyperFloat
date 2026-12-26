@@ -233,13 +233,14 @@ class HyperGameTurboPanel(
         leftCol.addView(buildBrightnessAndVolumeCard())
         leftCol.addView(buildMediaRow())
 
-        // RIGHT COLUMN: Quick Floating Apps + 3x4 (12-Tile) Vector Grid
+        // RIGHT COLUMN: Quick Floating Apps + 3x4 (12-Tile) Vector Grid + Tablet/iPad View bar
         val rightCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.06f)
         }
         rightCol.addView(buildFloatingAppsSection(hyperPrefs, topMarginDp = 0f))
         rightCol.addView(buildActionTileGrid(hyperPrefs, gtPrefs))
+        rightCol.addView(buildViewModeRow(hyperPrefs, gtPrefs))
 
         columns.addView(leftCol)
         columns.addView(rightCol)
@@ -269,6 +270,7 @@ class HyperGameTurboPanel(
         content.addView(buildFloatingAppsSection(hyperPrefs, topMarginDp = 7f))
         content.addView(buildBrightnessAndVolumeCard())
         content.addView(buildActionTileGrid(hyperPrefs, gtPrefs))
+        content.addView(buildViewModeRow(hyperPrefs, gtPrefs))
         content.addView(buildMediaRow())
         scroll.addView(content)
         return scroll
@@ -787,6 +789,56 @@ class HyperGameTurboPanel(
             grid.addView(tileView)
         }
         return grid
+    }
+
+    private fun buildViewModeRow(hyperPrefs: HyperPrefs, gtPrefs: GameTurboPrefs): LinearLayout {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dpInt(6f), context.dpInt(4f), context.dpInt(6f), context.dpInt(4f))
+            background = createGlassDrawable(Color.argb(24, 255, 255, 255), 0, 0, context.dp(11f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = context.dpInt(5f) }
+        }
+        card.addView(TextView(context).apply {
+            text = "View"
+            textSize = 9.5f
+            paint.isFakeBoldText = true
+            setTextColor(Color.argb(195, 206, 218, 236))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = context.dpInt(4f) }
+        })
+        GameViewMode.entries.forEach { vm ->
+            val selected = gtPrefs.viewMode == vm
+            card.addView(TextView(context).apply {
+                text = vm.shortLabel
+                textSize = 9f
+                paint.isFakeBoldText = selected
+                gravity = Gravity.CENTER
+                setSingleLine(true)
+                setTextColor(if (selected) Color.WHITE else Color.argb(195, 218, 226, 240))
+                setPadding(context.dpInt(2f), context.dpInt(4.5f), context.dpInt(2f), context.dpInt(4.5f))
+                background = createGlassDrawable(
+                    if (selected) Color.parseColor("#0D84FF") else Color.argb(24, 255, 255, 255),
+                    0,
+                    0,
+                    context.dp(8f)
+                )
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(context.dpInt(1.5f), 0, context.dpInt(1.5f), 0)
+                }
+                setOnClickListener {
+                    HyperHaptics.trigger(context, hyperPrefs.hapticsEnabled, HyperHaptics.Type.SNAP_CONFIRM)
+                    controller.setGameViewMode(vm)
+                    refreshInPlace()
+                }
+            })
+        }
+        return card
     }
 
     private fun buildMediaRow(): LinearLayout {
