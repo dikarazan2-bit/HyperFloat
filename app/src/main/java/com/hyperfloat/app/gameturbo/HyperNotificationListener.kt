@@ -38,9 +38,49 @@ class HyperNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null || !danmakuActive) return
-        if (sbn.isOngoing || sbn.packageName == packageName) return
+        if (sbn.packageName == packageName || sbn.packageName == "android" || sbn.packageName == "com.android.systemui") return
 
-        val extras = sbn.notification.extras ?: return
+        val notif = sbn.notification ?: return
+        val flags = notif.flags
+
+        // 1. Never show ongoing, non-clearable, foreground-service, or group summary notifications
+        if (sbn.isOngoing ||
+            !sbn.isClearable ||
+            (flags and Notification.FLAG_ONGOING_EVENT) != 0 ||
+            (flags and Notification.FLAG_FOREGROUND_SERVICE) != 0 ||
+            (flags and Notification.FLAG_NO_CLEAR) != 0 ||
+            (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        ) {
+            return
+        }
+
+        // 2. Skip ALL Android "Silent" section notifications (IMPORTANCE_LOW / IMPORTANCE_MIN / ambient)
+        //    — stops Franco Kernel Manager, battery/kernel monitors, and silent background alerts!
+        val ranking = Ranking()
+        val hasRanking = runCatching { currentRanking?.getRanking(sbn.key, ranking) == true }.getOrDefault(false)
+        if (hasRanking) {
+            if (ranking.importance <= android.app.NotificationManager.IMPORTANCE_LOW || ranking.isAmbient) {
+                return
+            }
+        }
+
+        // 3. Skip service / progress / status / transport / system monitor notification categories
+        when (notif.category) {
+            Notification.CATEGORY_SERVICE,
+            Notification.CATEGORY_PROGRESS,
+            Notification.CATEGORY_STATUS,
+            Notification.CATEGORY_SYSTEM,
+            Notification.CATEGORY_TRANSPORT -> return
+        }
+
+        val extras = notif.extras ?: return
+        // Skip progress-bar notifications (e.g. active downloads)
+        if (extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0 ||
+            extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+        ) {
+            return
+        }
+
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
             ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.trim().orEmpty()
