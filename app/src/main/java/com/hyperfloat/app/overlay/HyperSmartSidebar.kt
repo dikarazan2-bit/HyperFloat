@@ -425,12 +425,14 @@ class HyperSmartSidebar(
         }
     }
 
-    fun closePanel() {
+    fun closePanel(restoreHandle: Boolean = true) {
         if (panelAttached) {
             runCatching { windowManager.removeViewImmediate(panelRoot) }
             panelAttached = false
         }
-        restoreHandleVisibility()
+        if (restoreHandle) {
+            restoreHandleVisibility()
+        }
     }
 
     fun restoreHandleVisibility() {
@@ -446,7 +448,7 @@ class HyperSmartSidebar(
 
     fun hideAll() {
         mainHandler.removeCallbacks(autoFadeHandleRunnable)
-        closePanel()
+        closePanel(restoreHandle = false)
         if (handleAttached) {
             runCatching { windowManager.removeViewImmediate(handleRoot) }
             handleAttached = false
