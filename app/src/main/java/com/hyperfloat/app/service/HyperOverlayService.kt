@@ -69,6 +69,9 @@ class HyperOverlayService : Service() {
             windowManager = windowManager,
             controller = gameSessionController,
             getHyperPrefs = { prefsStore.current },
+            onUpdatePinnedPackages = { newPinned ->
+                prefsStore.update { it.copy(pinnedPackages = newPinned) }
+            },
             onLaunchFloatingTarget = { target -> hyperWindowManager.launch(target) },
             onPanelClosed = { smartSidebar.restoreHandleVisibility() }
         )
@@ -169,7 +172,8 @@ class HyperOverlayService : Service() {
                 hyperWindowManager.closeAll()
             }
             ACTION_REFRESH_PREFS -> {
-                val latest = HyperPrefsStore(this).current
+                prefsStore.reload()
+                val latest = prefsStore.current
                 PrivilegedBridge.setBackendMode(this, latest.backendMode)
                 hyperWindowManager.updatePrefs(latest)
                 if (Settings.canDrawOverlays(this)) {

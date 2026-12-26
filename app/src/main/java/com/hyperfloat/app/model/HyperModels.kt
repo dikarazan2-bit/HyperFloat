@@ -100,6 +100,10 @@ class HyperPrefsStore(context: Context) {
 
     val current: HyperPrefs get() = _state.value
 
+    fun reload() {
+        _state.value = load()
+    }
+
     private fun load(): HyperPrefs {
         val side = runCatching {
             SidebarSide.valueOf(prefs.getString(KEY_SIDEBAR_SIDE, SidebarSide.RIGHT.name)!!)

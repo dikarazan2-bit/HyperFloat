@@ -72,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -604,14 +605,14 @@ private fun AppsTab(
             .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
         Text(
-            text = "Aplikasi & Pin Sidebar",
-            fontSize = 24.sp,
+            text = "Aplikasi Sidebar & Game Turbo",
+            fontSize = 23.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
         )
         Text(
-            text = "Pin ke Smart Sidebar atau buka langsung jadi Floating Window",
-            fontSize = 13.sp,
+            text = "Pin (${pinnedPackages.size} dipilih) untuk tampil di Smart Sidebar & Jendela Cepat Game Turbo",
+            fontSize = 12.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(12.dp))
@@ -632,6 +633,16 @@ private fun AppsTab(
         ) {
             items(filtered, key = { it.packageName }) { app ->
                 val isPinned = app.packageName in pinnedPackages
+                val appIconBitmap = remember(app.packageName) {
+                    runCatching {
+                        val d = context.packageManager.getApplicationIcon(app.packageName)
+                        val bmp = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+                        val c = android.graphics.Canvas(bmp)
+                        d.setBounds(0, 0, 96, 96)
+                        d.draw(c)
+                        bmp.asImageBitmap()
+                    }.getOrNull()
+                }
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -642,19 +653,29 @@ private fun AppsTab(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(HyperBlue.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = app.label.take(2).uppercase(),
-                                color = HyperBlue,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                        if (appIconBitmap != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = appIconBitmap,
+                                contentDescription = app.label,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(HyperBlue.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = app.label.take(2).uppercase(),
+                                    color = HyperBlue,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -665,16 +686,16 @@ private fun AppsTab(
                                 maxLines = 1
                             )
                             Text(
-                                text = app.packageName,
+                                text = if (isPinned) "Tampil di Sidebar & Game Turbo ✓" else app.packageName,
                                 fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (isPinned) HyperGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
                             )
                         }
                         IconButton(onClick = { onTogglePin(app.packageName) }) {
                             Icon(
                                 imageVector = Icons.Rounded.PushPin,
-                                contentDescription = "Pin ke Sidebar",
+                                contentDescription = "Pin ke Sidebar & Game Turbo",
                                 tint = if (isPinned) HyperBlue else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

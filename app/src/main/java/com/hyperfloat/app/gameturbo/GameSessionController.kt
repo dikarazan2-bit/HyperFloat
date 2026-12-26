@@ -414,6 +414,74 @@ class GameSessionController(
         }
     }
 
+    @Volatile
+    var isScreenRecording: Boolean = false
+        private set
+
+    fun toggleScreenRecording() {
+        if (isScreenRecording) {
+            isScreenRecording = false
+            scope.launch(Dispatchers.IO) {
+                runShell("pkill -INT screenrecord || killall -2 screenrecord")
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Rekaman layar disimpan ke Movies/", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            isScreenRecording = true
+            scope.launch(Dispatchers.IO) {
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val outPath = "/sdcard/Movies/HyperTurbo_$stamp.mp4"
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Merekam layar dimulai (maks 3 menit)...", Toast.LENGTH_SHORT).show()
+                }
+                runShell("mkdir -p /sdcard/Movies && (screenrecord --time-limit 180 $outPath >/dev/null 2>&1 &)")
+            }
+        }
+    }
+
+    fun toggleDnd() {
+        val next = !prefsStore.current.autoDnd
+        prefsStore.update { it.copy(autoDnd = next) }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (nm?.isNotificationPolicyAccessGranted == true) {
+            runCatching {
+                nm.setInterruptionFilter(
+                    if (next) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                    else NotificationManager.INTERRUPTION_FILTER_ALL
+                )
+            }
+        } else {
+            scope.launch(Dispatchers.IO) {
+                runShell("cmd notification set_dnd ${if (next) "priority" else "off"}")
+            }
+        }
+    }
+
+    fun toggleTouchBoost() {
+        val next = !prefsStore.current.touchBoost
+        prefsStore.update { it.copy(touchBoost = next) }
+        val v = if (next) 1 else 0
+        scope.launch(Dispatchers.IO) {
+            runShell("setprop persist.sys.touchboost_enable $v")
+        }
+    }
+
+    fun toggleBrightnessLock() {
+        val next = !prefsStore.current.disableAutoBrightness
+        prefsStore.update { it.copy(disableAutoBrightness = next) }
+        val mode = if (next) 0 else 1
+        scope.launch(Dispatchers.IO) {
+            if (Settings.System.canWrite(context)) {
+                runCatching {
+                    Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+                }
+            } else {
+                runShell("settings put system screen_brightness_mode $mode")
+            }
+        }
+    }
+
     fun captureScreenshot() {
         scope.launch(Dispatchers.IO) {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())

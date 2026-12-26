@@ -1,6 +1,6 @@
 id=hyperfloat_system
 name=HyperFloat System Priv-App (HyperOS 2.0)
-version=v2.2.5-hyperos
-versionCode=8
+version=v2.3.0-hyperos
+versionCode=9
 author=HyperFloat
-description=Pasang HyperFloat sebagai /system/priv-app persistent (anti-kill Clear All & LMKD), auto-revive saat boot/update, 1080p HyperOS DPI, auto-grant izin, dan tanpa notifikasi ganggu.
+description=HyperOS 2.0 Floating Window + Full 2-Column Landscape Game Turbo (12 fitur lengkap + pilih aplikasi mengambang langsung di dalam game), System Priv-App persistent, 1080p DPI, dan tanpa notifikasi ganggu.
