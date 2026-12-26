@@ -25,6 +25,16 @@ enum class SidebarSide {
     RIGHT
 }
 
+enum class SidebarVisibilityMode(
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    ALWAYS("Selalu Tampil", "Selalu", "Tampil di luar maupun di dalam game"),
+    GAME_ONLY("Hanya di Game", "Game Saja", "Sembunyi di luar game, otomatis muncul saat masuk game"),
+    OUTSIDE_GAME_ONLY("Kecuali di Game", "Luar Game", "Tampil normal di luar game, otomatis sembunyi saat masuk game")
+}
+
 enum class SpringPreset(
     val label: String,
     val stiffness: Float,
@@ -79,6 +89,8 @@ data class HyperPrefs(
     val sidebarSide: SidebarSide = SidebarSide.RIGHT,
     val sidebarYFraction: Float = 0.36f,
     val sidebarOpacity: Float = 0.92f,
+    val sidebarAutoHide: Boolean = false,
+    val sidebarVisibilityMode: SidebarVisibilityMode = SidebarVisibilityMode.ALWAYS,
     val cornerRadiusDp: Float = 24f,
     val blurEnabled: Boolean = true,
     val showCornerArcs: Boolean = true,
@@ -109,6 +121,12 @@ class HyperPrefsStore(context: Context) {
             SidebarSide.valueOf(prefs.getString(KEY_SIDEBAR_SIDE, SidebarSide.RIGHT.name)!!)
         }.getOrDefault(SidebarSide.RIGHT)
 
+        val visibilityMode = runCatching {
+            SidebarVisibilityMode.valueOf(
+                prefs.getString(KEY_SIDEBAR_VISIBILITY_MODE, SidebarVisibilityMode.ALWAYS.name)!!
+            )
+        }.getOrDefault(SidebarVisibilityMode.ALWAYS)
+
         val spring = runCatching {
             SpringPreset.valueOf(prefs.getString(KEY_SPRING_PRESET, SpringPreset.SNAPPY.name)!!)
         }.getOrDefault(SpringPreset.SNAPPY)
@@ -125,6 +143,8 @@ class HyperPrefsStore(context: Context) {
             sidebarSide = side,
             sidebarYFraction = prefs.getFloat(KEY_SIDEBAR_Y, 0.36f).coerceIn(0.12f, 0.84f),
             sidebarOpacity = prefs.getFloat(KEY_SIDEBAR_OPACITY, 0.92f).coerceIn(0.45f, 1.0f),
+            sidebarAutoHide = prefs.getBoolean(KEY_SIDEBAR_AUTO_HIDE, false),
+            sidebarVisibilityMode = visibilityMode,
             cornerRadiusDp = prefs.getFloat(KEY_CORNER_RADIUS, 24f).coerceIn(12f, 32f),
             blurEnabled = prefs.getBoolean(KEY_BLUR_ENABLED, true),
             showCornerArcs = prefs.getBoolean(KEY_CORNER_ARCS, true),
@@ -146,6 +166,8 @@ class HyperPrefsStore(context: Context) {
             .putString(KEY_SIDEBAR_SIDE, next.sidebarSide.name)
             .putFloat(KEY_SIDEBAR_Y, next.sidebarYFraction)
             .putFloat(KEY_SIDEBAR_OPACITY, next.sidebarOpacity)
+            .putBoolean(KEY_SIDEBAR_AUTO_HIDE, next.sidebarAutoHide)
+            .putString(KEY_SIDEBAR_VISIBILITY_MODE, next.sidebarVisibilityMode.name)
             .putFloat(KEY_CORNER_RADIUS, next.cornerRadiusDp)
             .putBoolean(KEY_BLUR_ENABLED, next.blurEnabled)
             .putBoolean(KEY_CORNER_ARCS, next.showCornerArcs)
@@ -165,6 +187,8 @@ class HyperPrefsStore(context: Context) {
         private const val KEY_SIDEBAR_SIDE = "sidebar_side"
         private const val KEY_SIDEBAR_Y = "sidebar_y_fraction"
         private const val KEY_SIDEBAR_OPACITY = "sidebar_opacity"
+        private const val KEY_SIDEBAR_AUTO_HIDE = "sidebar_auto_hide"
+        private const val KEY_SIDEBAR_VISIBILITY_MODE = "sidebar_visibility_mode"
         private const val KEY_CORNER_RADIUS = "corner_radius_dp"
         private const val KEY_BLUR_ENABLED = "blur_enabled"
         private const val KEY_CORNER_ARCS = "show_corner_arcs"

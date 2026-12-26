@@ -1,6 +1,6 @@
 id=hyperfloat_system
 name=HyperFloat System Priv-App (HyperOS 2.0)
-version=v2.3.2-hyperos
-versionCode=11
+version=v2.3.3-hyperos
+versionCode=12
 author=HyperFloat
-description=HyperOS 2.0 Floating Window + Game Turbo (Kamera Luas / Tablet & iPad View 1:1 tombol, ikon vektor monokrom, filter Danmaku bebas notif silent) + Direct APK Update support.
+description=HyperOS 2.0 Floating Window + Game Turbo (Kamera Luas / Tablet & iPad View 1:1 tombol, Sidebar Auto-Hide & Kondisi Tampil Game Saja / Luar Game) + Direct APK Update.

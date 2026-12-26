@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -88,6 +90,7 @@ import com.hyperfloat.app.model.HyperPrefs
 import com.hyperfloat.app.model.HyperPrefsStore
 import com.hyperfloat.app.model.InstalledAppInfo
 import com.hyperfloat.app.model.SidebarSide
+import com.hyperfloat.app.model.SidebarVisibilityMode
 import com.hyperfloat.app.model.SpringPreset
 import com.hyperfloat.app.root.ActiveBackend
 import com.hyperfloat.app.root.PrivilegedBridge
@@ -713,6 +716,7 @@ private fun AppsTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StyleAndGesturesTab(
     modifier: Modifier,
@@ -743,6 +747,32 @@ private fun StyleAndGesturesTab(
                     checked = prefs.sidebarEnabled,
                     onCheckedChange = { v -> onUpdatePrefs { it.copy(sidebarEnabled = v) } }
                 )
+                HyperDivider()
+                ToggleRow(
+                    title = "Auto-Hide Bilah Tepi",
+                    subtitle = "Sembunyikan garis tepi otomatis saat diam (tetap bisa digeser dari tepi)",
+                    checked = prefs.sidebarAutoHide,
+                    onCheckedChange = { v -> onUpdatePrefs { it.copy(sidebarAutoHide = v) } }
+                )
+                HyperDivider()
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                    Text("Kondisi Tampil Sidebar", fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = prefs.sidebarVisibilityMode.description,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SidebarVisibilityMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.sidebarVisibilityMode == mode,
+                                onClick = { onUpdatePrefs { it.copy(sidebarVisibilityMode = mode) } },
+                                label = { Text(mode.shortLabel, fontSize = 12.5.sp) }
+                            )
+                        }
+                    }
+                }
                 HyperDivider()
                 Row(
                     modifier = Modifier

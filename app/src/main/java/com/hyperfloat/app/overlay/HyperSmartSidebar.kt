@@ -27,13 +27,14 @@ import com.hyperfloat.app.model.AppletType
 import com.hyperfloat.app.model.HyperPrefs
 import com.hyperfloat.app.model.LaunchTarget
 import com.hyperfloat.app.model.SidebarSide
+import com.hyperfloat.app.model.SidebarVisibilityMode
 import com.hyperfloat.app.physics.HyperHaptics
 import kotlin.math.abs
 
 /**
  * Authentic Xiaomi HyperOS Smart Sidebar (Bilah Sisi Pintar).
  *
- * - Ultra-clean edge indicator pill that auto-fades when idle and hides while panel is open
+ * - Ultra-clean edge indicator pill with optional true Auto-Hide & Game-Aware visibility (Always / Game Only / Outside Game)
  * - Long-press handle to reposition vertically along screen edge
  * - Swipe inward (or tap) to slide open frosted vertical capsule clipped cleanly to 30dp radius
  * - Real installed/pinned Android apps prioritized at top with smooth squircle icons & ellipsized labels
@@ -58,7 +59,22 @@ class HyperSmartSidebar(
     private val handlePill = View(context)
 
     private val autoFadeHandleRunnable = Runnable {
-        handlePill.animate().alpha((prefs.sidebarOpacity * 0.45f).coerceIn(0.22f, 0.55f)).setDuration(360).start()
+        if (prefs.sidebarAutoHide) {
+            val edgeShift = if (prefs.sidebarSide == SidebarSide.RIGHT) context.dp(6f) else -context.dp(6f)
+            handlePill.animate()
+                .alpha(0.04f)
+                .scaleX(0.45f)
+                .translationX(edgeShift)
+                .setDuration(380)
+                .start()
+        } else {
+            handlePill.animate()
+                .alpha((prefs.sidebarOpacity * 0.45f).coerceIn(0.22f, 0.55f))
+                .scaleX(1f)
+                .translationX(0f)
+                .setDuration(360)
+                .start()
+        }
     }
 
     private val handleParams = WindowManager.LayoutParams(
@@ -111,8 +127,31 @@ class HyperSmartSidebar(
 
     private fun wakeHandleAndScheduleFade() {
         mainHandler.removeCallbacks(autoFadeHandleRunnable)
-        handlePill.animate().alpha(prefs.sidebarOpacity.coerceIn(0.5f, 1f)).setDuration(120).start()
+        handlePill.animate()
+            .alpha(prefs.sidebarOpacity.coerceIn(0.5f, 1f))
+            .scaleX(1f)
+            .translationX(0f)
+            .setDuration(130)
+            .start()
         mainHandler.postDelayed(autoFadeHandleRunnable, 2600L)
+    }
+
+    private fun shouldShowHandleNow(): Boolean {
+        if (!prefs.sidebarEnabled) return false
+        val inGame = isGameSessionActive()
+        return when (prefs.sidebarVisibilityMode) {
+            SidebarVisibilityMode.ALWAYS -> true
+            SidebarVisibilityMode.GAME_ONLY -> inGame
+            SidebarVisibilityMode.OUTSIDE_GAME_ONLY -> !inGame
+        }
+    }
+
+    fun onGameSessionChanged() {
+        if (shouldShowHandleNow()) {
+            showHandle()
+        } else {
+            hideAll()
+        }
     }
 
     private fun setupHandleGestures() {
@@ -179,11 +218,12 @@ class HyperSmartSidebar(
     }
 
     fun showHandle() {
-        if (!prefs.sidebarEnabled) {
+        if (!shouldShowHandleNow()) {
             hideAll()
             return
         }
         updateHandleLayoutParams()
+        handleRoot.visibility = View.VISIBLE
         if (!handleAttached) {
             runCatching {
                 windowManager.addView(handleRoot, handleParams)
@@ -197,7 +237,7 @@ class HyperSmartSidebar(
 
     fun updatePrefs(newPrefs: HyperPrefs) {
         prefs = newPrefs
-        if (!prefs.sidebarEnabled) {
+        if (!shouldShowHandleNow()) {
             hideAll()
         } else {
             showHandle()
@@ -394,6 +434,10 @@ class HyperSmartSidebar(
     }
 
     fun restoreHandleVisibility() {
+        if (!shouldShowHandleNow()) {
+            hideAll()
+            return
+        }
         if (handleAttached) {
             handleRoot.visibility = View.VISIBLE
             wakeHandleAndScheduleFade()

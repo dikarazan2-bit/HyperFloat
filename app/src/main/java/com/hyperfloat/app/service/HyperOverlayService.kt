@@ -124,6 +124,9 @@ class HyperOverlayService : Service() {
         scope.launch {
             gameSessionController.activeSession.collect { session ->
                 _activeGame.value = session
+                if (Settings.canDrawOverlays(this@HyperOverlayService)) {
+                    smartSidebar.onGameSessionChanged()
+                }
             }
         }
 
