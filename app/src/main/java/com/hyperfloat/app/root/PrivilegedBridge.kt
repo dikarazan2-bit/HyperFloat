@@ -71,10 +71,32 @@ object PrivilegedBridge {
 
     private var shizukuObserverStarted = false
     private var rootBindInFlight = false
+    private var rootRetryAttempt = 0
+    private val retryDelaysMs = longArrayOf(4000L, 8000L, 15000L, 25000L)
+
+    private val rootBindTimeoutRunnable = Runnable {
+        if (rootBindInFlight && !isRootConnected()) {
+            rootBindInFlight = false
+            scope.launch(Dispatchers.IO) { evictNonRootCachedShell() }
+            updateRootStatus(RootStatus.DENIED)
+            scheduleRootRetry()
+        }
+    }
+
+    private val rootRetryRunnable = Runnable {
+        val ctx = appContext ?: return@Runnable
+        val mode = _state.value.mode
+        if (mode != BackendMode.SHIZUKU_ONLY && !isRootConnected()) {
+            checkAndBindRoot(ctx, forceReprobe = true)
+        }
+    }
 
     private val rootConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            mainHandler.removeCallbacks(rootBindTimeoutRunnable)
+            mainHandler.removeCallbacks(rootRetryRunnable)
             rootBindInFlight = false
+            rootRetryAttempt = 0
             if (service != null && service.pingBinder()) {
                 val binder = IHyperDisplayService.Stub.asInterface(service)
                 rootDisplayService = binder
@@ -91,13 +113,16 @@ object PrivilegedBridge {
             } else {
                 rootDisplayService = null
                 updateRootStatus(RootStatus.DENIED)
+                scheduleRootRetry()
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            mainHandler.removeCallbacks(rootBindTimeoutRunnable)
             rootBindInFlight = false
             rootDisplayService = null
             updateRootStatus(RootStatus.UNKNOWN)
+            scheduleRootRetry(immediateMs = 2500L)
         }
     }
 
@@ -145,7 +170,8 @@ object PrivilegedBridge {
         _state.value = _state.value.copy(mode = mode)
         if (mode == BackendMode.AUTO_ROOT_FIRST || mode == BackendMode.ROOT_ONLY) {
             if (!isRootConnected()) {
-                checkAndBindRoot(context.applicationContext)
+                rootRetryAttempt = 0
+                checkAndBindRoot(context.applicationContext, forceReprobe = true)
             }
         }
         if (mode == BackendMode.AUTO_ROOT_FIRST || mode == BackendMode.SHIZUKU_ONLY) {
@@ -156,6 +182,7 @@ object PrivilegedBridge {
 
     fun requestRoot(context: Context) {
         appContext = context.applicationContext
+        rootRetryAttempt = 0
         checkAndBindRoot(context.applicationContext, forceReprobe = true)
     }
 
@@ -167,7 +194,8 @@ object PrivilegedBridge {
         appContext = context.applicationContext
         val mode = _state.value.mode
         if (mode != BackendMode.SHIZUKU_ONLY && !isRootConnected()) {
-            checkAndBindRoot(context.applicationContext)
+            rootRetryAttempt = 0
+            checkAndBindRoot(context.applicationContext, forceReprobe = true)
         }
         ShizukuBridge.refreshStatus()
         recomputeActiveBackend()
@@ -195,32 +223,71 @@ object PrivilegedBridge {
         return runCatching { svc.asBinder().pingBinder() }.getOrDefault(false)
     }
 
+    /**
+     * CRITICAL libsu fix:
+     * When HyperOverlayService starts early during boot before KernelSU / BjiiSu finishes
+     * loading its allowlist, libsu falls back to a non-root /system/bin/sh and CACHES it
+     * as the process-wide MainShell forever. Closing any non-root cached shell ensures the
+     * next probe actually invokes `su` fresh instead of returning stale DENIED forever!
+     */
+    private fun evictNonRootCachedShell() {
+        runCatching {
+            val cached = Shell.getCachedShell()
+            if (cached != null && !cached.isRoot) {
+                cached.close()
+            }
+        }
+    }
+
+    private fun scheduleRootRetry(immediateMs: Long? = null) {
+        val mode = _state.value.mode
+        if (mode == BackendMode.SHIZUKU_ONLY || isRootConnected()) return
+        val delay = immediateMs ?: run {
+            if (rootRetryAttempt >= retryDelaysMs.size) return
+            retryDelaysMs[rootRetryAttempt++]
+        }
+        mainHandler.removeCallbacks(rootRetryRunnable)
+        mainHandler.postDelayed(rootRetryRunnable, delay)
+    }
+
     private fun checkAndBindRoot(context: Context, forceReprobe: Boolean = false) {
         if (isRootConnected()) {
             updateRootStatus(RootStatus.CONNECTED)
             return
         }
         if (rootBindInFlight && !forceReprobe) return
+        mainHandler.removeCallbacks(rootRetryRunnable)
+        mainHandler.removeCallbacks(rootBindTimeoutRunnable)
         rootBindInFlight = true
         updateRootStatus(RootStatus.CHECKING)
+        mainHandler.postDelayed(rootBindTimeoutRunnable, 16000L)
 
-        // Probe root asynchronously via libsu (triggers Magisk / KernelSU / SukiSU / APatch prompt if needed)
-        Shell.getShell { shell ->
-            if (shell.isRoot) {
-                mainHandler.post {
-                    updateRootStatus(RootStatus.BINDING)
-                    val intent = Intent(context, HyperRootDisplayService::class.java)
-                    runCatching {
-                        RootService.bind(intent, rootConnection)
-                    }.onFailure {
+        // Evict any poisoned non-root cached shell on background thread, then probe `su` fresh
+        scope.launch(Dispatchers.IO) {
+            evictNonRootCachedShell()
+            Shell.getShell { shell ->
+                if (shell.isRoot) {
+                    mainHandler.post {
+                        updateRootStatus(RootStatus.BINDING)
+                        val intent = Intent(context, HyperRootDisplayService::class.java)
+                        runCatching {
+                            RootService.bind(intent, rootConnection)
+                        }.onFailure {
+                            mainHandler.removeCallbacks(rootBindTimeoutRunnable)
+                            rootBindInFlight = false
+                            updateRootStatus(RootStatus.DENIED)
+                            scheduleRootRetry()
+                        }
+                    }
+                } else {
+                    // NEVER keep a non-root shell cached in libsu's MainShell!
+                    runCatching { shell.close() }
+                    mainHandler.post {
+                        mainHandler.removeCallbacks(rootBindTimeoutRunnable)
                         rootBindInFlight = false
                         updateRootStatus(RootStatus.DENIED)
+                        scheduleRootRetry()
                     }
-                }
-            } else {
-                mainHandler.post {
-                    rootBindInFlight = false
-                    updateRootStatus(RootStatus.DENIED)
                 }
             }
         }
