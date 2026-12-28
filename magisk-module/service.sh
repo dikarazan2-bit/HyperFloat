@@ -73,6 +73,9 @@ case "$CURRENT_ACC" in
 esac
 settings put secure accessibility_enabled 1 >/dev/null 2>&1
 
+# Wait briefly for KernelSU/BjiiSu allowlist & ActivityManager broadcast queues to settle
+sleep 3
+
 # Auto-start HyperFloat overlay & Game Turbo engine (which also silences persistent notification channels)
 am start-foreground-service -n "$PKG/.service.HyperOverlayService" -a com.hyperfloat.action.START >/dev/null 2>&1 || \
   am startservice -n "$PKG/.service.HyperOverlayService" -a com.hyperfloat.action.START >/dev/null 2>&1

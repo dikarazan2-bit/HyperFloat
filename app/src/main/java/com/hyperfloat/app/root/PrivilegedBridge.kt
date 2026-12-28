@@ -72,12 +72,16 @@ object PrivilegedBridge {
     private var shizukuObserverStarted = false
     private var rootBindInFlight = false
     private var rootRetryAttempt = 0
-    private val retryDelaysMs = longArrayOf(4000L, 8000L, 15000L, 25000L)
+    private val retryDelaysMs = longArrayOf(3000L, 6000L, 12000L, 20000L, 35000L, 60000L)
 
     private val rootBindTimeoutRunnable = Runnable {
         if (rootBindInFlight && !isRootConnected()) {
+            android.util.Log.w(TAG, "RootService bind timed out; resetting libsu latches and retrying")
             rootBindInFlight = false
-            scope.launch(Dispatchers.IO) { evictNonRootCachedShell() }
+            scope.launch(Dispatchers.IO) {
+                resetLibsuRootLatches()
+            }
+            resetStuckRootServiceManager()
             updateRootStatus(RootStatus.DENIED)
             scheduleRootRetry()
         }
@@ -98,6 +102,7 @@ object PrivilegedBridge {
             rootBindInFlight = false
             rootRetryAttempt = 0
             if (service != null && service.pingBinder()) {
+                android.util.Log.i(TAG, "RootService CONNECTED (UID 0)")
                 val binder = IHyperDisplayService.Stub.asInterface(service)
                 rootDisplayService = binder
                 updateRootStatus(RootStatus.CONNECTED)
@@ -111,16 +116,20 @@ object PrivilegedBridge {
                     silenceAnnoyingNotifications()
                 }
             } else {
+                android.util.Log.w(TAG, "RootService binder null/dead on connect")
                 rootDisplayService = null
+                resetStuckRootServiceManager()
                 updateRootStatus(RootStatus.DENIED)
                 scheduleRootRetry()
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            android.util.Log.w(TAG, "RootService disconnected; scheduling auto-reconnect")
             mainHandler.removeCallbacks(rootBindTimeoutRunnable)
             rootBindInFlight = false
             rootDisplayService = null
+            resetStuckRootServiceManager()
             updateRootStatus(RootStatus.UNKNOWN)
             scheduleRootRetry(immediateMs = 2500L)
         }
@@ -167,11 +176,12 @@ object PrivilegedBridge {
 
     fun setBackendMode(context: Context, mode: BackendMode) {
         appContext = context.applicationContext
+        val changed = _state.value.mode != mode
         _state.value = _state.value.copy(mode = mode)
         if (mode == BackendMode.AUTO_ROOT_FIRST || mode == BackendMode.ROOT_ONLY) {
-            if (!isRootConnected()) {
+            if (!isRootConnected() && (changed || !rootBindInFlight)) {
                 rootRetryAttempt = 0
-                checkAndBindRoot(context.applicationContext, forceReprobe = true)
+                checkAndBindRoot(context.applicationContext, forceReprobe = changed)
             }
         }
         if (mode == BackendMode.AUTO_ROOT_FIRST || mode == BackendMode.SHIZUKU_ONLY) {
@@ -224,18 +234,63 @@ object PrivilegedBridge {
     }
 
     /**
-     * CRITICAL libsu fix:
-     * When HyperOverlayService starts early during boot before KernelSU / BjiiSu finishes
-     * loading its allowlist, libsu falls back to a non-root /system/bin/sh and CACHES it
-     * as the process-wide MainShell forever. Closing any non-root cached shell ensures the
-     * next probe actually invokes `su` fresh instead of returning stale DENIED forever!
+     * CRITICAL KernelSU / BjiiSu + libsu 6.0.0 boot fix #1:
+     * During early boot, before ksud loads /data/adb/ksu/.allowlist into the kernel,
+     * libsu's BuilderImpl / Utils.isAppGrantedRoot() permanently latches
+     * `com.topjohnwu.superuser.internal.Utils.currentRootState = 0` (FALSE) AND caches a
+     * non-root /system/bin/sh in MainShell. Once latched to 0, `RootService.bind()` exits
+     * immediately on `if (Utils.isRootImpossible()) return;` for the ENTIRE process lifetime!
+     * Resetting `currentRootState` back to -1 (UNKNOWN) and closing any non-root cached shell
+     * forces libsu to re-probe `su` cleanly once KernelSU/BjiiSu is ready.
      */
-    private fun evictNonRootCachedShell() {
+    private fun resetLibsuRootLatches() {
         runCatching {
             val cached = Shell.getCachedShell()
             if (cached != null && !cached.isRoot) {
                 cached.close()
             }
+        }
+        setLibsuRootState(-1)
+    }
+
+    private fun setLibsuRootState(state: Int) {
+        runCatching {
+            val utilsCls = Class.forName("com.topjohnwu.superuser.internal.Utils")
+            val field = utilsCls.getDeclaredField("currentRootState")
+            field.isAccessible = true
+            field.setInt(null, state)
+        }
+    }
+
+    /**
+     * CRITICAL KernelSU / BjiiSu + libsu 6.0.0 boot fix #2:
+     * `RootServiceManager.createBindTask()` sets `flags |= REMOTE_EN_ROUTE (1)` on the first
+     * `RootService.bind()` call and ONLY clears that bit when the broadcast from RootServerMain
+     * arrives. If the first early-boot `app_process` spawn fails or its broadcast drops during
+     * boot, `flags & 1 != 0` stays stuck FOREVER and every subsequent `RootService.bind()`
+     * returns null without ever spawning `app_process` again!
+     */
+    private fun resetStuckRootServiceManager() {
+        if (isRootConnected()) return
+        runCatching {
+            val mgrCls = Class.forName("com.topjohnwu.superuser.internal.RootServiceManager")
+            val getInstance = mgrCls.getDeclaredMethod("getInstance")
+            getInstance.isAccessible = true
+            val mgr = getInstance.invoke(null) ?: return@runCatching
+
+            val flagsField = mgrCls.getDeclaredField("flags")
+            flagsField.isAccessible = true
+            val curFlags = flagsField.getInt(mgr)
+            // Clear REMOTE_EN_ROUTE (1) and DAEMON_EN_ROUTE (2), preserving RECEIVER_REGISTERED (4)
+            flagsField.setInt(mgr, curFlags and 3.inv())
+
+            val pendingField = mgrCls.getDeclaredField("pendingTasks")
+            pendingField.isAccessible = true
+            (pendingField.get(mgr) as? MutableList<*>)?.clear()
+
+            val remoteField = mgrCls.getDeclaredField("mRemote")
+            remoteField.isAccessible = true
+            remoteField.set(mgr, null)
         }
     }
 
@@ -260,38 +315,52 @@ object PrivilegedBridge {
         mainHandler.removeCallbacks(rootBindTimeoutRunnable)
         rootBindInFlight = true
         updateRootStatus(RootStatus.CHECKING)
-        mainHandler.postDelayed(rootBindTimeoutRunnable, 16000L)
+        mainHandler.postDelayed(rootBindTimeoutRunnable, 12000L)
 
-        // Evict any poisoned non-root cached shell on background thread, then probe `su` fresh
+        // Reset poisoned libsu latches on background thread, then probe `su` fresh
         scope.launch(Dispatchers.IO) {
-            evictNonRootCachedShell()
-            Shell.getShell { shell ->
-                if (shell.isRoot) {
-                    mainHandler.post {
-                        updateRootStatus(RootStatus.BINDING)
-                        val intent = Intent(context, HyperRootDisplayService::class.java)
-                        runCatching {
-                            RootService.bind(intent, rootConnection)
-                        }.onFailure {
-                            mainHandler.removeCallbacks(rootBindTimeoutRunnable)
-                            rootBindInFlight = false
-                            updateRootStatus(RootStatus.DENIED)
-                            scheduleRootRetry()
-                        }
-                    }
-                } else {
-                    // NEVER keep a non-root shell cached in libsu's MainShell!
-                    runCatching { shell.close() }
-                    mainHandler.post {
+            resetLibsuRootLatches()
+            val shell = runCatching { Shell.getShell() }.getOrNull()
+            if (shell != null && shell.isRoot) {
+                // Explicitly confirm root state = 2 so RootService.bind() never exits on isRootImpossible()
+                setLibsuRootState(2)
+                mainHandler.post {
+                    if (isRootConnected()) {
                         mainHandler.removeCallbacks(rootBindTimeoutRunnable)
                         rootBindInFlight = false
+                        updateRootStatus(RootStatus.CONNECTED)
+                        return@post
+                    }
+                    resetStuckRootServiceManager()
+                    updateRootStatus(RootStatus.BINDING)
+                    android.util.Log.i(TAG, "Root shell verified (UID 0); binding HyperRootDisplayService...")
+                    val intent = Intent(context, HyperRootDisplayService::class.java)
+                    runCatching {
+                        RootService.bind(intent, rootConnection)
+                    }.onFailure { e ->
+                        android.util.Log.e(TAG, "RootService.bind failed", e)
+                        mainHandler.removeCallbacks(rootBindTimeoutRunnable)
+                        rootBindInFlight = false
+                        resetStuckRootServiceManager()
                         updateRootStatus(RootStatus.DENIED)
                         scheduleRootRetry()
                     }
                 }
+            } else {
+                android.util.Log.w(TAG, "Root probe did not get UID 0 yet (attempt=$rootRetryAttempt)")
+                runCatching { shell?.close() }
+                setLibsuRootState(-1)
+                mainHandler.post {
+                    mainHandler.removeCallbacks(rootBindTimeoutRunnable)
+                    rootBindInFlight = false
+                    updateRootStatus(RootStatus.DENIED)
+                    scheduleRootRetry()
+                }
             }
         }
     }
+
+    private const val TAG = "HyperRootBridge"
 
     private fun updateRootStatus(status: RootStatus) {
         _state.value = _state.value.copy(rootStatus = status)

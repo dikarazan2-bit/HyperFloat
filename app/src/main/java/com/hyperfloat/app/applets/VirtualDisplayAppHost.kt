@@ -80,11 +80,16 @@ class VirtualDisplayAppHost(
     init {
         root.setBackgroundColor(if (darkTheme) Color.parseColor("#14161D") else Color.parseColor("#F4F6FA"))
         val state = PrivilegedBridge.state.value
-        val bindingInProgress = state.rootStatus == com.hyperfloat.app.root.RootStatus.CHECKING ||
-            state.rootStatus == com.hyperfloat.app.root.RootStatus.BINDING ||
-            state.shizukuStatus == com.hyperfloat.app.shizuku.ShizukuStatus.BINDING
+        val canUseRoot = state.mode != com.hyperfloat.app.model.BackendMode.SHIZUKU_ONLY
+        if (!PrivilegedBridge.isReady() && canUseRoot) {
+            PrivilegedBridge.requestRoot(context)
+        }
+        val latest = PrivilegedBridge.state.value
+        val bindingInProgress = latest.rootStatus == com.hyperfloat.app.root.RootStatus.CHECKING ||
+            latest.rootStatus == com.hyperfloat.app.root.RootStatus.BINDING ||
+            latest.shizukuStatus == com.hyperfloat.app.shizuku.ShizukuStatus.BINDING
 
-        if (PrivilegedBridge.isReady() || bindingInProgress) {
+        if (PrivilegedBridge.isReady() || bindingInProgress || canUseRoot) {
             setupVirtualDisplayTexture()
         } else {
             setupFallbackFreeformCard()
@@ -181,7 +186,7 @@ class VirtualDisplayAppHost(
                 ipcExecutor.execute {
                     var service = PrivilegedBridge.getDisplayService()
                     var tries = 0
-                    while (service == null && tries < 25 && !destroyed) {
+                    while (service == null && tries < 45 && !destroyed) {
                         runCatching { Thread.sleep(100L) }
                         service = PrivilegedBridge.getDisplayService()
                         tries++
