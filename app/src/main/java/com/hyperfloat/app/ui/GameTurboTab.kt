@@ -449,6 +449,39 @@ fun GameTurboTab(
             }
         }
 
+        // 3.7. MODE AFK LAYAR MATI & AUTO-FLOAT LINK / LOGIN GAME
+        item {
+            GtSectionTitle("AFK Farming & Auto-Float Link Game")
+            Spacer(modifier = Modifier.height(8.dp))
+            GtCard {
+                GtToggle(
+                    title = "AFK: Otomatis Turun ke 60Hz",
+                    subtitle = "Saat Mode Layar Mati aktif turun ke 60Hz biar adem, otomatis balik semula saat dibuka",
+                    checked = gtPrefs.afkAuto60Hz
+                ) { v -> updateGt { it.copy(afkAuto60Hz = v) } }
+                GtDivider()
+                GtToggle(
+                    title = "AFK: Auto Bypass Charging",
+                    subtitle = "Otomatis hentikan isi baterai saat AFK (colok charger) & kembali normal saat dibuka",
+                    checked = gtPrefs.afkAutoBypassCharging
+                ) { v -> updateGt { it.copy(afkAutoBypassCharging = v) } }
+                GtDivider()
+                GtToggle(
+                    title = "Auto-Float Link & Login Game (FB / Web)",
+                    subtitle = "Saat link web atau login Facebook dibuka dari dalam game, otomatis muncul di jendela mengambang agar game tetap jalan",
+                    checked = gtPrefs.autoFloatGameLinks
+                ) { v -> updateGt { it.copy(autoFloatGameLinks = v) } }
+                if (gtPrefs.autoFloatGameLinks) {
+                    GtDivider()
+                    GtToggle(
+                        title = "Auto-Float Semua Aplikasi dari Game",
+                        subtitle = "Selain Browser & FB/Sosmed, semua aplikasi lain yang dipanggil dari game juga ikut dibuka mengambang",
+                        checked = gtPrefs.autoFloatAllAppsFromGame
+                    ) { v -> updateGt { it.copy(autoFloatAllAppsFromGame = v) } }
+                }
+            }
+        }
+
         // 4. PERFORMA & SESSION TWEAKS
         item {
             GtSectionTitle("Performa & Otomatisasi Saat Bermain")

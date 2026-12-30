@@ -104,6 +104,10 @@ data class GameTurboPrefs(
     val useAngleDriver: Boolean = false,
     val viewMode: GameViewMode = GameViewMode.DEFAULT,
     val gameDpiOverride: Int = 0, // 0 = Asli (tombol 1:1), 280..540 = custom DPI saat bermain
+    val afkAuto60Hz: Boolean = true,
+    val afkAutoBypassCharging: Boolean = true,
+    val autoFloatGameLinks: Boolean = true,
+    val autoFloatAllAppsFromGame: Boolean = false,
     val crosshair: CrosshairConfig = CrosshairConfig(),
     val tapMappingsByPackage: Map<String, List<TapMappingPoint>> = emptyMap()
 )
@@ -171,6 +175,10 @@ class GameTurboPrefsStore(context: Context) {
             useAngleDriver = prefs.getBoolean(KEY_USE_ANGLE, false),
             viewMode = viewMode,
             gameDpiOverride = safeGameDpi,
+            afkAuto60Hz = prefs.getBoolean(KEY_AFK_AUTO_60HZ, true),
+            afkAutoBypassCharging = prefs.getBoolean(KEY_AFK_AUTO_BYPASS, true),
+            autoFloatGameLinks = prefs.getBoolean(KEY_AUTO_FLOAT_LINKS, true),
+            autoFloatAllAppsFromGame = prefs.getBoolean(KEY_AUTO_FLOAT_ALL, false),
             crosshair = CrosshairConfig(
                 enabled = prefs.getBoolean(KEY_CROSS_ENABLED, false),
                 style = crossStyle,
@@ -211,6 +219,10 @@ class GameTurboPrefsStore(context: Context) {
             .putBoolean(KEY_USE_ANGLE, next.useAngleDriver)
             .putString(KEY_VIEW_MODE, next.viewMode.name)
             .putInt(KEY_GAME_DPI, if (next.gameDpiOverride <= 0) 0 else next.gameDpiOverride.coerceIn(280, 540))
+            .putBoolean(KEY_AFK_AUTO_60HZ, next.afkAuto60Hz)
+            .putBoolean(KEY_AFK_AUTO_BYPASS, next.afkAutoBypassCharging)
+            .putBoolean(KEY_AUTO_FLOAT_LINKS, next.autoFloatGameLinks)
+            .putBoolean(KEY_AUTO_FLOAT_ALL, next.autoFloatAllAppsFromGame)
             .putBoolean(KEY_CROSS_ENABLED, next.crosshair.enabled)
             .putString(KEY_CROSS_STYLE, next.crosshair.style.name)
             .putFloat(KEY_CROSS_SIZE, next.crosshair.sizeDp)
@@ -292,6 +304,10 @@ class GameTurboPrefsStore(context: Context) {
         private const val KEY_USE_ANGLE = "gt_use_angle"
         private const val KEY_VIEW_MODE = "gt_view_mode"
         private const val KEY_GAME_DPI = "gt_game_dpi"
+        private const val KEY_AFK_AUTO_60HZ = "gt_afk_auto_60hz"
+        private const val KEY_AFK_AUTO_BYPASS = "gt_afk_auto_bypass"
+        private const val KEY_AUTO_FLOAT_LINKS = "gt_auto_float_links"
+        private const val KEY_AUTO_FLOAT_ALL = "gt_auto_float_all"
         private const val KEY_CROSS_ENABLED = "gt_cross_enabled"
         private const val KEY_CROSS_STYLE = "gt_cross_style"
         private const val KEY_CROSS_SIZE = "gt_cross_size"

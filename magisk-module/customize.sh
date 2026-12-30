@@ -4,7 +4,7 @@
 PKG="com.hyperfloat.app"
 
 ui_print "=============================================="
-ui_print "  HyperFloat System Priv-App (HyperOS 2.3.6)  "
+ui_print "  HyperFloat System Priv-App (HyperOS 2.4.0)  "
 ui_print "=============================================="
 
 if [ -n "$API" ] && [ "$API" -lt 29 ]; then

@@ -562,6 +562,19 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
             val id = command.substringAfter("__HAS_TASK_ON_DISPLAY__:").toIntOrNull() ?: return "0"
             return if (hasTaskOnDisplay(id)) "1" else "0"
         }
+        if (command.startsWith("__GET_TASK_ID__:")) {
+            val pkg = command.substringAfter("__GET_TASK_ID__:").trim()
+            if (pkg.isBlank()) return "-1"
+            return findRootTaskId(pkg, -1, excludeDisplayId = -1).toString()
+        }
+        if (command.startsWith("__BRING_TASK_FRONT__:")) {
+            val payload = command.substringAfter("__BRING_TASK_FRONT__:")
+            val pkg = payload.substringBefore(":").trim()
+            val tid = payload.substringAfter(":", "-1").toIntOrNull() ?: -1
+            val ok = (tid > 0 && tryStartTaskFromRecents(tid, 0)) ||
+                (pkg.isNotBlank() && moveAppToDefaultDisplay(pkg, null))
+            return if (ok) "1" else "0"
+        }
         if (command == "__SILENCE_NOTIFS__") {
             silenceAnnoyingNotifications()
             return "OK"

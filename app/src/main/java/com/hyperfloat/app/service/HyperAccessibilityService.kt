@@ -24,7 +24,14 @@ class HyperAccessibilityService : AccessibilityService() {
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            if (!pkg.isNullOrBlank()) {
+                windowStateChangedListener?.invoke(pkg)
+            }
+        }
+    }
 
     override fun onInterrupt() = Unit
 
@@ -65,6 +72,9 @@ class HyperAccessibilityService : AccessibilityService() {
 
         @Volatile
         var keyEventInterceptor: ((KeyEvent) -> Boolean)? = null
+
+        @Volatile
+        var windowStateChangedListener: ((String) -> Unit)? = null
 
         val instance: HyperAccessibilityService?
             get() = instanceRef?.get()

@@ -231,7 +231,7 @@ class HyperGameTurboPanel(
         leftCol.addView(buildFpsGraphCard(graphHeightDp = 30f))
         leftCol.addView(buildModeRow(hyperPrefs))
         leftCol.addView(buildBrightnessAndVolumeCard())
-        leftCol.addView(buildMediaRow())
+        leftCol.addView(buildMediaRow(hyperPrefs))
 
         // RIGHT COLUMN: Quick Floating Apps + 3x4 (12-Tile) Vector Grid + Tablet/iPad View bar
         val rightCol = LinearLayout(context).apply {
@@ -271,7 +271,7 @@ class HyperGameTurboPanel(
         content.addView(buildBrightnessAndVolumeCard())
         content.addView(buildActionTileGrid(hyperPrefs, gtPrefs))
         content.addView(buildViewModeRow(hyperPrefs, gtPrefs))
-        content.addView(buildMediaRow())
+        content.addView(buildMediaRow(hyperPrefs))
         scroll.addView(content)
         return scroll
     }
@@ -841,24 +841,49 @@ class HyperGameTurboPanel(
         return card
     }
 
-    private fun buildMediaRow(): LinearLayout {
+    private fun buildMediaRow(hyperPrefs: HyperPrefs): LinearLayout {
         val mediaRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(context.dpInt(8f), context.dpInt(4f), context.dpInt(8f), context.dpInt(4f))
+            setPadding(context.dpInt(5f), context.dpInt(4f), context.dpInt(6f), context.dpInt(4f))
             background = createGlassDrawable(Color.argb(24, 255, 255, 255), 0, 0, context.dp(11f))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = context.dpInt(5f) }
         }
-        mediaRow.addView(TextView(context).apply {
-            text = "Musik"
-            textSize = 10.5f
-            paint.isFakeBoldText = true
-            setTextColor(Color.argb(210, 224, 232, 246))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
+        val afkBtn = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(context.dpInt(6f), context.dpInt(4.5f), context.dpInt(7f), context.dpInt(4.5f))
+            background = createGlassDrawable(
+                Color.argb(46, 13, 132, 255),
+                Color.argb(72, 77, 163, 255),
+                context.dpInt(0.75f),
+                context.dp(8.5f)
+            )
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = context.dpInt(4f)
+            }
+            addView(TurboGlyphView(context, Glyph.SCREEN_OFF, Color.WHITE).apply {
+                layoutParams = LinearLayout.LayoutParams(context.dpInt(13.5f), context.dpInt(13.5f)).apply {
+                    marginEnd = context.dpInt(4.5f)
+                }
+            })
+            addView(TextView(context).apply {
+                text = "Layar Mati"
+                textSize = 9.5f
+                paint.isFakeBoldText = true
+                setSingleLine(true)
+                setTextColor(Color.WHITE)
+            })
+            setOnClickListener {
+                HyperHaptics.trigger(context, hyperPrefs.hapticsEnabled, HyperHaptics.Type.SNAP_CONFIRM)
+                close()
+                controller.enterAfkScreenOffMode(hyperPrefs.hapticsEnabled)
+            }
+        }
+        mediaRow.addView(afkBtn)
         mediaRow.addView(mediaBtn(Glyph.PREV) { dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) })
         mediaRow.addView(mediaBtn(Glyph.PLAY_PAUSE) { dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) })
         mediaRow.addView(mediaBtn(Glyph.NEXT) { dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) })
@@ -909,12 +934,12 @@ class HyperGameTurboPanel(
     private fun mediaBtn(glyph: Glyph, onClick: () -> Unit): FrameLayout {
         return FrameLayout(context).apply {
             background = createGlassDrawable(Color.argb(30, 255, 255, 255), 0, 0, context.dp(8f))
-            layoutParams = LinearLayout.LayoutParams(context.dpInt(29f), context.dpInt(24f)).apply {
-                marginStart = context.dpInt(4f)
+            layoutParams = LinearLayout.LayoutParams(context.dpInt(27f), context.dpInt(24f)).apply {
+                marginStart = context.dpInt(3.5f)
             }
             addView(
                 TurboGlyphView(context, glyph, Color.WHITE),
-                FrameLayout.LayoutParams(context.dpInt(14f), context.dpInt(14f), Gravity.CENTER)
+                FrameLayout.LayoutParams(context.dpInt(13.5f), context.dpInt(13.5f), Gravity.CENTER)
             )
             setOnClickListener { onClick() }
         }
@@ -929,7 +954,7 @@ class HyperGameTurboPanel(
 
     private enum class Glyph {
         BOOST, BYPASS, DANMAKU, FPS, AIM, KEYMAP, HZ, SCREENSHOT,
-        RECORD, STOP, DND, TOUCH, LOCK, SUN, VOLUME, PREV, PLAY_PAUSE, NEXT
+        RECORD, STOP, DND, TOUCH, LOCK, SUN, VOLUME, PREV, PLAY_PAUSE, NEXT, SCREEN_OFF
     }
 
     private data class TileDef(val glyph: Glyph, val label: String, val active: Boolean, val onClick: () -> Unit)
@@ -1189,6 +1214,12 @@ class HyperGameTurboPanel(
                     path.close()
                     canvas.drawPath(path, fill)
                     canvas.drawLine(cx + r * 0.62f, cy - r * 0.58f, cx + r * 0.62f, cy + r * 0.58f, stroke)
+                }
+                Glyph.SCREEN_OFF -> {
+                    // Clean monochrome power / screen-off glyph
+                    rect.set(cx - r * 0.80f, cy - r * 0.72f, cx + r * 0.80f, cy + r * 0.88f)
+                    canvas.drawArc(rect, -52f, 284f, false, stroke)
+                    canvas.drawLine(cx, cy - r * 0.96f, cx, cy - r * 0.14f, stroke)
                 }
             }
         }

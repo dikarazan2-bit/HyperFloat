@@ -3,9 +3,12 @@ package com.hyperfloat.app.gameturbo
 import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -23,6 +26,8 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 data class ActiveGameSession(
@@ -42,10 +47,20 @@ private data class SavedSystemSnapshot(
     val prevOverrideDensity: String = ""
 )
 
+private data class AfkSavedState(
+    val peakRefreshRate: String,
+    val minRefreshRate: String,
+    val applied60Hz: Boolean,
+    val appliedBypass: Boolean,
+    val prevBypassValue: String
+)
+
 /**
  * Orchestrates the entire HyperOS Game Turbo lifecycle:
  * - Auto-detects foreground game launch / exit via Root/Shizuku (or Accessibility)
  * - Snapshots pre-game system state, applies all GameSpace tweaks, and restores cleanly on exit
+ * - Manages AFK Screen-Off Farming (AMOLED blackout + temporary 60Hz + temporary Bypass Charging)
+ * - Auto-Floats external links & login apps (Facebook / Browser / OAuth) launched from inside a game
  * - Manages Tablet/iPad View (wm size aspect ratio), Floating FPS, Crosshair, Danmaku, Call Overlay, Key Mapper & Post-Game Summary
  * - Provides 1-tap safe disable/restore of stock io.chaldeaprjkt.gamespace via Root!
  */
@@ -53,7 +68,9 @@ class GameSessionController(
     private val context: Context,
     private val windowManager: WindowManager,
     val prefsStore: GameTurboPrefsStore,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onAutoFloatExternalApp: (packageName: String, label: String, taskId: Int) -> Unit = { _, _, _ -> },
+    private val isPackageCurrentlyFloating: (String) -> Boolean = { false }
 ) {
     val telemetryEngine = GameTelemetryEngine(context, scope)
     val telemetry: StateFlow<LiveTelemetry> = telemetryEngine.telemetry
@@ -64,6 +81,7 @@ class GameSessionController(
     val callOverlay = MinimalCallOverlay(context, windowManager)
     val summaryOverlay = PostGameSummaryOverlay(context, windowManager)
     val keyMapper = KeyMapperManager(context, windowManager, prefsStore)
+    val afkOverlay = AfkScreenOffOverlay(context, windowManager)
 
     private val _activeSession = MutableStateFlow<ActiveGameSession?>(null)
     val activeSession: StateFlow<ActiveGameSession?> = _activeSession.asStateFlow()
@@ -75,8 +93,22 @@ class GameSessionController(
     private var telemetryObserverJob: Job? = null
     private var danmakuJob: Job? = null
     private var snapshot: SavedSystemSnapshot? = null
+    private var afkSavedState: AfkSavedState? = null
+    private var afkWakeLock: PowerManager.WakeLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var heatWarnedInSession = false
+
+    @Volatile
+    private var activeGameTaskId: Int = -1
+
+    @Volatile
+    private var autoFloatGraceUntilMs: Long = 0L
+
+    private val autoFloatInFlight = AtomicBoolean(false)
+    private val autoFloatCooldownUntil = ConcurrentHashMap<String, Long>()
+    private var cachedBrowserPackages: Set<String> = emptySet()
+    private var cachedLauncherPackages: Set<String> = emptySet()
+    private var cachedPackagesLoadedAtMs: Long = 0L
 
     @Volatile
     private var sizeOverrideApplied = false
@@ -108,6 +140,7 @@ class GameSessionController(
             runShell(
                 "if [ -f $WM_OVERRIDE_MARKER ]; then wm size reset; wm density reset; rm -f $WM_OVERRIDE_MARKER; fi"
             )
+            refreshPackageCategoryCaches()
         }
         startObservers()
         startForegroundPolling()
@@ -117,6 +150,9 @@ class GameSessionController(
         monitorJob?.cancel()
         telemetryObserverJob?.cancel()
         danmakuJob?.cancel()
+        if (afkOverlay.isActive) {
+            exitAfkScreenOffMode()
+        }
         if (_activeSession.value != null) {
             exitGameSession(showSummary = false)
         } else if (displayOverrideApplied) {
@@ -139,7 +175,7 @@ class GameSessionController(
         crosshairOverlay.update(prefs.crosshair, active)
         HyperNotificationListener.danmakuActive = active && prefs.danmakuEnabled
         if (active) {
-            if (prefs.showFloatingFps) fpsOverlay.show() else fpsOverlay.hide()
+            if (prefs.showFloatingFps && !afkOverlay.isActive) fpsOverlay.show() else fpsOverlay.hide()
             scope.launch(Dispatchers.IO) {
                 if (prefs.viewMode != GameViewMode.DEFAULT || prefs.gameDpiOverride > 0) {
                     applyDisplayOverrideInternal(prefs.viewMode, prefs.gameDpiOverride)
@@ -155,6 +191,7 @@ class GameSessionController(
         telemetryObserverJob = scope.launch(Dispatchers.Main.immediate) {
             telemetry.collect { t ->
                 fpsOverlay.update(t)
+                afkOverlay.updateTelemetry(t)
                 onTelemetryTick?.invoke(t)
 
                 // Thermal Heat Warning check
@@ -175,7 +212,7 @@ class GameSessionController(
         danmakuJob?.cancel()
         danmakuJob = scope.launch(Dispatchers.Main.immediate) {
             HyperNotificationListener.messages.collect { msg ->
-                if (_activeSession.value != null && prefsStore.current.danmakuEnabled) {
+                if (_activeSession.value != null && prefsStore.current.danmakuEnabled && !afkOverlay.isActive) {
                     danmakuOverlay.postDanmaku(msg)
                 }
             }
@@ -200,6 +237,16 @@ class GameSessionController(
                                 enterGameSession(topPkg, label)
                             }
                         } else if (!isGame && current != null) {
+                            // First try Auto-Float if the game opened a link / browser / FB login app!
+                            if (prefsStore.current.autoFloatGameLinks && tryAutoFloatExternalPackage(topPkg, current)) {
+                                delay(1200L)
+                                continue
+                            }
+                            // Wait during grace period right after an auto-float transition
+                            if (SystemClock.elapsedRealtime() < autoFloatGraceUntilMs) {
+                                delay(1000L)
+                                continue
+                            }
                             // Ignore brief system overlays like SystemUI / PermissionController
                             val isSystemTransient = topPkg == "com.android.systemui" ||
                                 topPkg.contains("permissioncontroller") ||
@@ -247,6 +294,7 @@ class GameSessionController(
         _activeSession.value = ActiveGameSession(packageName, gameName)
         _currentMode.value = prefs.defaultMode
         heatWarnedInSession = false
+        activeGameTaskId = -1
 
         keyMapper.activeGamePackage = packageName
         HyperNotificationListener.danmakuActive = prefs.danmakuEnabled
@@ -265,6 +313,8 @@ class GameSessionController(
         }
 
         scope.launch(Dispatchers.IO) {
+            activeGameTaskId = findLiveTaskId(packageName)
+            refreshPackageCategoryCaches()
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             val prevDnd = nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
 
@@ -327,7 +377,12 @@ class GameSessionController(
         val session = _activeSession.value ?: return
         val summary = telemetryEngine.buildSessionSummary(session.gameName, session.packageName)
 
+        if (afkOverlay.isActive) {
+            exitAfkScreenOffMode()
+        }
+
         _activeSession.value = null
+        activeGameTaskId = -1
         keyMapper.activeGamePackage = null
         keyMapper.closeEditor()
         HyperNotificationListener.danmakuActive = false
@@ -373,6 +428,209 @@ class GameSessionController(
         if (showSummary && summary.durationSec >= 5L) {
             summaryOverlay.show(summary)
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // AFK SCREEN-OFF FARMING (AMOLED BLACKOUT + TEMP 60HZ + TEMP BYPASS CHARGING)
+    // -------------------------------------------------------------------------
+    @Suppress("DEPRECATION")
+    fun enterAfkScreenOffMode(hapticsEnabled: Boolean) {
+        if (afkOverlay.isActive) return
+        val prefs = prefsStore.current
+        val apply60 = prefs.afkAuto60Hz
+        val applyBypass = prefs.afkAutoBypassCharging && !prefs.bypassCharging
+
+        // Hide floating FPS pill while AFK so 100% of AMOLED pixels go pitch black
+        fpsOverlay.hide()
+
+        // Ensure WakeLock stays held even if user triggered AFK outside a registered game
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            afkWakeLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE, "HyperFloat:AfkFarming")
+            afkWakeLock?.acquire(6 * 60 * 60 * 1000L)
+        }
+
+        scope.launch(Dispatchers.IO) {
+            val prevPeak = if (apply60) runShell("settings get system peak_refresh_rate") else ""
+            val prevMin = if (apply60) runShell("settings get system min_refresh_rate") else ""
+            val prevBypass = if (applyBypass) runShell("settings get system bypass_charge_enabled") else ""
+
+            afkSavedState = AfkSavedState(
+                peakRefreshRate = prevPeak,
+                minRefreshRate = prevMin,
+                applied60Hz = apply60,
+                appliedBypass = applyBypass,
+                prevBypassValue = prevBypass
+            )
+
+            if (apply60) {
+                runShell("settings put system peak_refresh_rate 60.0")
+                runShell("settings put system min_refresh_rate 60.0")
+            }
+            if (applyBypass) {
+                setBypassChargingSystem(true)
+            }
+        }
+
+        afkOverlay.show(
+            gameName = _activeSession.value?.gameName,
+            is60HzActive = apply60,
+            isBypassActive = prefs.afkAutoBypassCharging || prefs.bypassCharging,
+            haptics = hapticsEnabled,
+            onUnlock = { exitAfkScreenOffMode() }
+        )
+    }
+
+    fun exitAfkScreenOffMode() {
+        afkOverlay.hide(notifyCallback = false)
+        runCatching {
+            if (afkWakeLock?.isHeld == true) afkWakeLock?.release()
+        }
+        afkWakeLock = null
+
+        val savedAfk = afkSavedState
+        afkSavedState = null
+        if (savedAfk != null) {
+            scope.launch(Dispatchers.IO) {
+                if (savedAfk.applied60Hz) {
+                    restoreSetting("system", "peak_refresh_rate", savedAfk.peakRefreshRate)
+                    restoreSetting("system", "min_refresh_rate", savedAfk.minRefreshRate)
+                }
+                if (savedAfk.appliedBypass && !prefsStore.current.bypassCharging) {
+                    setBypassChargingSystem(false)
+                    restoreSetting("system", "bypass_charge_enabled", savedAfk.prevBypassValue)
+                }
+            }
+        }
+
+        if (_activeSession.value != null && prefsStore.current.showFloatingFps) {
+            fpsOverlay.show()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // AUTO-FLOAT EXTERNAL LINKS & OAUTH LOGIN APPS WHILE GAMING
+    // -------------------------------------------------------------------------
+    fun onWindowStateChanged(packageName: String) {
+        val current = _activeSession.value ?: return
+        val prefs = prefsStore.current
+        if (!prefs.enabled || !prefs.autoFloatGameLinks) return
+        if (!isEligibleForAutoFloat(packageName, current.packageName, prefs)) return
+
+        scope.launch(Dispatchers.IO) {
+            tryAutoFloatExternalPackage(packageName, current)
+        }
+    }
+
+    fun suppressAutoFloat(packageName: String, durationMs: Long = 10_000L) {
+        autoFloatCooldownUntil[packageName] = SystemClock.elapsedRealtime() + durationMs
+    }
+
+    private fun isEligibleForAutoFloat(pkg: String, activeGamePkg: String, prefs: GameTurboPrefs): Boolean {
+        if (pkg.isBlank() || pkg == activeGamePkg || pkg == context.packageName) return false
+        if (isRegisteredGame(pkg)) return false
+        if (isPackageCurrentlyFloating(pkg)) return false
+
+        val now = SystemClock.elapsedRealtime()
+        val cool = autoFloatCooldownUntil[pkg] ?: 0L
+        if (now < cool) return false
+
+        if (isSystemOrLauncherPackage(pkg)) return false
+        if (prefs.autoFloatAllAppsFromGame) return true
+        return isBrowserOrLoginPackage(pkg)
+    }
+
+    private fun tryAutoFloatExternalPackage(pkg: String, session: ActiveGameSession): Boolean {
+        val prefs = prefsStore.current
+        if (!isEligibleForAutoFloat(pkg, session.packageName, prefs)) return false
+        if (!autoFloatInFlight.compareAndSet(false, true)) return false
+
+        try {
+            val targetTaskId = findLiveTaskId(pkg)
+            val gameTaskId = findLiveTaskId(session.packageName).takeIf { it > 0 } ?: activeGameTaskId
+            // CRITICAL: Only move genuine standalone tasks (never touch dialogs/CustomTabs inside the game's own task!)
+            if (targetTaskId <= 0 || targetTaskId == gameTaskId) {
+                return false
+            }
+
+            val now = SystemClock.elapsedRealtime()
+            autoFloatGraceUntilMs = now + 4500L
+            autoFloatCooldownUntil[pkg] = now + 6500L
+
+            // Bring the game right back to fullscreen on Display 0
+            if (gameTaskId > 0) {
+                runShell("__BRING_TASK_FRONT__:${session.packageName}:$gameTaskId")
+            }
+
+            val label = resolveAppLabel(pkg)
+            scope.launch(Dispatchers.Main.immediate) {
+                onAutoFloatExternalApp(pkg, label, targetTaskId)
+                HyperNotificationListener.emitSystemBanner("Auto-Float Link", "$label dibuka mengambang")
+            }
+            return true
+        } finally {
+            autoFloatInFlight.set(false)
+        }
+    }
+
+    private fun findLiveTaskId(packageName: String): Int {
+        val out = runShell("__GET_TASK_ID__:$packageName").trim()
+        return out.toIntOrNull() ?: -1
+    }
+
+    private fun refreshPackageCategoryCaches() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - cachedPackagesLoadedAtMs < 5 * 60 * 1000L && cachedBrowserPackages.isNotEmpty()) return
+        cachedPackagesLoadedAtMs = now
+        val pm = context.packageManager
+
+        val browsers = runCatching {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+            pm.queryIntentActivities(webIntent, PackageManager.MATCH_ALL)
+                .mapNotNull { it.activityInfo?.packageName }
+                .filter { it != context.packageName && !it.contains("resolver") }
+                .toSet()
+        }.getOrDefault(emptySet())
+
+        val launchers = runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            pm.queryIntentActivities(homeIntent, PackageManager.MATCH_ALL)
+                .mapNotNull { it.activityInfo?.packageName }
+                .toSet()
+        }.getOrDefault(emptySet())
+
+        cachedBrowserPackages = browsers
+        cachedLauncherPackages = launchers
+    }
+
+    private fun isSystemOrLauncherPackage(pkg: String): Boolean {
+        if (pkg in cachedLauncherPackages) return true
+        val lower = pkg.lowercase(Locale.ROOT)
+        return lower == "android" ||
+            lower == "com.android.systemui" ||
+            lower == "com.android.settings" ||
+            lower == "com.libremobileos.freeform" ||
+            lower == STOCK_GAMESPACE_PKG ||
+            lower.contains("launcher") ||
+            lower.contains("trebuchet") ||
+            lower.contains("inputmethod") ||
+            lower.contains("keyboard") ||
+            lower.contains("gboard") ||
+            lower.contains("permissioncontroller") ||
+            lower.contains("packageinstaller") ||
+            lower.contains("incallui") ||
+            lower.contains("telecom") ||
+            lower.contains("dialer") ||
+            lower.contains("gms") ||
+            lower.contains("vending")
+    }
+
+    private fun isBrowserOrLoginPackage(pkg: String): Boolean {
+        if (pkg in cachedBrowserPackages) return true
+        val lower = pkg.lowercase(Locale.ROOT)
+        if (pkg in KNOWN_LINK_AND_LOGIN_PACKAGES) return true
+        return lower.contains("browser") || lower.contains("chrome") || lower.contains("firefox")
     }
 
     // -------------------------------------------------------------------------
@@ -698,6 +956,27 @@ class GameSessionController(
     companion object {
         const val STOCK_GAMESPACE_PKG = "io.chaldeaprjkt.gamespace"
         const val WM_OVERRIDE_MARKER = "/data/local/tmp/.hyperfloat_wm_override"
+
+        private val KNOWN_LINK_AND_LOGIN_PACKAGES = setOf(
+            "com.facebook.katana",
+            "com.facebook.lite",
+            "com.facebook.orca",
+            "com.discord",
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram",
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+            "com.twitter.android",
+            "com.instagram.android",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.google.android.youtube",
+            "jp.naver.line.android",
+            "com.vkontakte.android",
+            "com.tencent.mm",
+            "com.tencent.mobileqq"
+        )
 
         fun resetDisplayOverrideStatic(): Boolean {
             val svc = PrivilegedBridge.getDisplayService() ?: return false

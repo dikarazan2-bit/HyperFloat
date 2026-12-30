@@ -40,6 +40,12 @@ class HyperWindowManager(
     private val _activeWindows = MutableStateFlow<List<ActiveWindowSummary>>(emptyList())
     val activeWindows: StateFlow<List<ActiveWindowSummary>> = _activeWindows.asStateFlow()
 
+    var onUserMaximizedPackage: ((String) -> Unit)? = null
+
+    fun hasFloatingPackage(packageName: String): Boolean {
+        return windows.any { (it.target as? LaunchTarget.InstalledApp)?.packageName == packageName }
+    }
+
     private val callbacks = object : HyperFloatingWindow.Callbacks {
         override fun onRequestFocus(window: HyperFloatingWindow) {
             val idx = windows.indexOf(window)
@@ -58,6 +64,7 @@ class HyperWindowManager(
         override fun onRequestMaximize(window: HyperFloatingWindow) {
             when (val t = window.target) {
                 is LaunchTarget.InstalledApp -> {
+                    onUserMaximizedPackage?.invoke(t.packageName)
                     val intent = context.packageManager.getLaunchIntentForPackage(t.packageName)?.apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }

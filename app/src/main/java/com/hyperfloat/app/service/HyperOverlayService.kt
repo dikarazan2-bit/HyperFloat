@@ -62,7 +62,23 @@ class HyperOverlayService : Service() {
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         hyperWindowManager = HyperWindowManager(this, windowManager, prefsStore.current)
-        gameSessionController = GameSessionController(this, windowManager, gameTurboPrefsStore, scope)
+        gameSessionController = GameSessionController(
+            context = this,
+            windowManager = windowManager,
+            prefsStore = gameTurboPrefsStore,
+            scope = scope,
+            onAutoFloatExternalApp = { pkg, label, taskId ->
+                if (Settings.canDrawOverlays(this)) {
+                    hyperWindowManager.launch(LaunchTarget.InstalledApp(pkg, null, label, taskId))
+                }
+            },
+            isPackageCurrentlyFloating = { pkg ->
+                hyperWindowManager.hasFloatingPackage(pkg)
+            }
+        )
+        hyperWindowManager.onUserMaximizedPackage = { pkg ->
+            gameSessionController.suppressAutoFloat(pkg, 10_000L)
+        }
 
         gameTurboPanel = HyperGameTurboPanel(
             context = this,
@@ -88,9 +104,12 @@ class HyperOverlayService : Service() {
             onOpenGameTurboPanel = { gameTurboPanel.open(prefsStore.current.sidebarSide) }
         )
 
-        // Wire Key Mapper hardware key interception via AccessibilityService
+        // Wire Key Mapper hardware key interception & instant Auto-Float link detection via AccessibilityService
         HyperAccessibilityService.keyEventInterceptor = { event ->
             gameSessionController.keyMapper.onHardwareKeyEvent(event)
+        }
+        HyperAccessibilityService.windowStateChangedListener = { pkg ->
+            gameSessionController.onWindowStateChanged(pkg)
         }
 
         startForegroundCompat()
@@ -209,6 +228,7 @@ class HyperOverlayService : Service() {
         _activeGame.value = null
         if (activeInstance === this) activeInstance = null
         HyperAccessibilityService.keyEventInterceptor = null
+        HyperAccessibilityService.windowStateChangedListener = null
         gameTurboPanel.close()
         gameSessionController.stop()
         smartSidebar.hideAll()
