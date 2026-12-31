@@ -165,7 +165,50 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
 
         val displayId = vd.display.displayId
         displays[displayId] = vd
+        configureVirtualDisplayImePolicy(displayId)
         return displayId
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun configureVirtualDisplayImePolicy(displayId: Int) {
+        if (displayId <= 0) return
+        runCatching {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val binder = smClass.getMethod("getService", String::class.java).invoke(null, "window") as? IBinder
+                ?: return
+            val stubClass = Class.forName("android.view.IWindowManager\$Stub")
+            val iwm = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return
+            // WindowManager.DISPLAY_IME_POLICY_FALLBACK_DISPLAY = 1 -> routes soft keyboard (Gboard)
+            // cleanly onto Display 0 connected directly to the focused text field inside this VirtualDisplay!
+            iwm.javaClass.getMethod(
+                "setDisplayImePolicy",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ).invoke(iwm, displayId, 1)
+        }.onFailure {
+            Log.w(TAG, "setDisplayImePolicy($displayId, FALLBACK_DISPLAY) failed: ${it.message}")
+        }
+    }
+
+    @SuppressLint("PrivateApi")
+    private fun focusDisplayTopTask(displayId: Int) {
+        if (displayId <= 0) return
+        configureVirtualDisplayImePolicy(displayId)
+        val atm = obtainActivityTaskManager() ?: return
+        val rootTasks = runCatching {
+            val m = atm.javaClass.getMethod("getAllRootTaskInfosOnDisplay", Int::class.javaPrimitiveType)
+            @Suppress("UNCHECKED_CAST")
+            (m.invoke(atm, displayId) as? List<Any>) ?: emptyList()
+        }.getOrDefault(emptyList())
+        val topTaskId = rootTasks.firstOrNull()?.let { rt ->
+            runCatching { rt.javaClass.getField("taskId").getInt(rt) }.getOrDefault(-1)
+        } ?: -1
+        if (topTaskId > 0) {
+            runCatching {
+                atm.javaClass.getMethod("setFocusedRootTask", Int::class.javaPrimitiveType)
+                    .invoke(atm, topTaskId)
+            }
+        }
     }
 
     override fun resizeVirtualDisplay(displayId: Int, width: Int, height: Int, dpi: Int) {
@@ -561,6 +604,11 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         if (command.startsWith("__HAS_TASK_ON_DISPLAY__:")) {
             val id = command.substringAfter("__HAS_TASK_ON_DISPLAY__:").toIntOrNull() ?: return "0"
             return if (hasTaskOnDisplay(id)) "1" else "0"
+        }
+        if (command.startsWith("__FOCUS_DISPLAY__:")) {
+            val id = command.substringAfter("__FOCUS_DISPLAY__:").toIntOrNull() ?: return "0"
+            focusDisplayTopTask(id)
+            return "1"
         }
         if (command.startsWith("__GET_TASK_ID__:")) {
             val pkg = command.substringAfter("__GET_TASK_ID__:").trim()

@@ -304,6 +304,7 @@ class VirtualDisplayAppHost(
         }
 
         // Forward touches mapped accurately to VirtualDisplay with deviceId=0 and SOURCE_TOUCHSCREEN
+        var lastFocusPokeMs = 0L
         textureView.setOnTouchListener { v, event ->
             val id = virtualDisplayId
             val service = PrivilegedBridge.getDisplayService()
@@ -346,7 +347,16 @@ class VirtualDisplayAppHost(
                     0
                 )
 
+                val shouldFocusDisplay = event.actionMasked == MotionEvent.ACTION_DOWN &&
+                    (event.eventTime - lastFocusPokeMs > 1200L)
+                if (shouldFocusDisplay) {
+                    lastFocusPokeMs = event.eventTime
+                }
+
                 ipcExecutor.execute {
+                    if (shouldFocusDisplay) {
+                        runCatching { service.runShellCommand("__FOCUS_DISPLAY__:$id") }
+                    }
                     runCatching { service.injectMotionEvent(id, mapped) }
                     mapped.recycle()
                 }

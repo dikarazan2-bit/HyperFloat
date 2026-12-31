@@ -94,12 +94,14 @@ class HyperFloatingWindow(
         0,
         WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
         PixelFormat.TRANSLUCENT
     ).apply {
         gravity = Gravity.TOP or Gravity.START
+        softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         applyCutoutFullscreen(this)
     }
 
@@ -140,7 +142,18 @@ class HyperFloatingWindow(
         setSingleLine(true)
     }
 
-    private val contentSlot = FrameLayout(context)
+    private val contentSlot: FrameLayout = object : FrameLayout(context) {
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                callbacks.onRequestFocus(this@HyperFloatingWindow)
+                if (menuVisible) hideActionCapsule()
+                if (contentHost.needsSoftKeyboardFocus && target is LaunchTarget.BuiltInApplet) {
+                    setFocusableState(true)
+                }
+            }
+            return false
+        }
+    }
 
     // Slim Bottom Handle Zone
     private val bottomBar = FrameLayout(context)
@@ -233,13 +246,9 @@ class HyperFloatingWindow(
             )
         )
 
-        contentSlot.setOnTouchListener { _, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                callbacks.onRequestFocus(this)
-                if (menuVisible) hideActionCapsule()
-                if (contentHost.needsSoftKeyboardFocus && target is LaunchTarget.BuiltInApplet) {
-                    setFocusableState(true)
-                }
+        rootContainer.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE && isWindowFocusable) {
+                setFocusableState(false)
             }
             false
         }
@@ -532,10 +541,16 @@ class HyperFloatingWindow(
         if (isWindowFocusable == focusable) return
         isWindowFocusable = focusable
         layoutParams.flags = if (focusable) {
-            (layoutParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+            (layoutParams.flags and
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() and
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()) or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         } else {
-            (layoutParams.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+            (layoutParams.flags or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv() and
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
         }
         updateWindowLayoutSafe()
