@@ -445,6 +445,45 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
         return findRootTaskId(packageName, preferredTaskId = -1, excludeDisplayId = -999)
     }
 
+    /**
+     * Queries a running task's live orientation (2 = landscape, 1 = portrait, 0 = unknown)
+     * from IActivityTaskManager.getAllRootTaskInfos() via Configuration + live task bounds.
+     */
+    @SuppressLint("PrivateApi")
+    private fun getTaskOrientation(packageName: String): Int {
+        val atm = obtainActivityTaskManager() ?: return 0
+        val rootInfos = runCatching {
+            val m = atm.javaClass.getMethod("getAllRootTaskInfos")
+            @Suppress("UNCHECKED_CAST")
+            (m.invoke(atm) as? List<Any>) ?: emptyList()
+        }.getOrDefault(emptyList())
+
+        for (rt in rootInfos) {
+            val pkg = extractTaskPackage(rt)
+            val childNames = runCatching { rt.javaClass.getField("childTaskNames").get(rt) as? Array<*> }.getOrNull()
+            val childMatches = childNames?.any { (it as? String)?.startsWith("$packageName/") == true } == true
+            if (pkg != packageName && !childMatches) continue
+
+            val cfg = runCatching {
+                rt.javaClass.getField("configuration").get(rt) as? android.content.res.Configuration
+            }.getOrNull()
+            if (cfg != null && cfg.orientation != android.content.res.Configuration.ORIENTATION_UNDEFINED) {
+                return cfg.orientation
+            }
+            val bounds = runCatching {
+                rt.javaClass.getField("bounds").get(rt) as? android.graphics.Rect
+            }.getOrNull()
+            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                return if (bounds.width() > bounds.height()) {
+                    android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                } else {
+                    android.content.res.Configuration.ORIENTATION_PORTRAIT
+                }
+            }
+        }
+        return 0
+    }
+
     @SuppressLint("PrivateApi")
     private fun findTaskIdForPackageNotOnDisplay(packageName: String, excludeDisplayId: Int): Int {
         return runCatching {
@@ -614,6 +653,11 @@ class HyperDisplayUserService : IHyperDisplayService.Stub {
             val pkg = command.substringAfter("__GET_TASK_ID__:").trim()
             if (pkg.isBlank()) return "-1"
             return findRootTaskId(pkg, -1, excludeDisplayId = -1).toString()
+        }
+        if (command.startsWith("__GET_TASK_ORIENTATION__:")) {
+            val pkg = command.substringAfter("__GET_TASK_ORIENTATION__:").trim()
+            if (pkg.isBlank()) return "0"
+            return getTaskOrientation(pkg).toString()
         }
         if (command.startsWith("__BRING_TASK_FRONT__:")) {
             val payload = command.substringAfter("__BRING_TASK_FRONT__:")

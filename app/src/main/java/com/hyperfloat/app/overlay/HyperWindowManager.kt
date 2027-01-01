@@ -41,6 +41,7 @@ class HyperWindowManager(
     val activeWindows: StateFlow<List<ActiveWindowSummary>> = _activeWindows.asStateFlow()
 
     var onUserMaximizedPackage: ((String) -> Unit)? = null
+    var onPersistLandscapePackages: ((Set<String>) -> Unit)? = null
 
     fun hasFloatingPackage(packageName: String): Boolean {
         return windows.any { (it.target as? LaunchTarget.InstalledApp)?.packageName == packageName }
@@ -123,6 +124,51 @@ class HyperWindowManager(
         override fun onModeChanged(window: HyperFloatingWindow, mode: WindowMode) {
             publishState()
         }
+
+        override fun onOrientationToggled(window: HyperFloatingWindow, isLandscape: Boolean) {
+            val pkg = (window.target as? LaunchTarget.InstalledApp)?.packageName ?: return
+            val updated = if (isLandscape) prefs.landscapePackages + pkg else prefs.landscapePackages - pkg
+            prefs = prefs.copy(landscapePackages = updated)
+            onPersistLandscapePackages?.invoke(updated)
+            Toast.makeText(
+                context,
+                if (isLandscape) "Mode Lanskap 16:9 aktif (disimpan untuk ${window.target.displayName})"
+                else "Mode Potret aktif",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    /**
+     * Detects whether a launched app/game should start in 16:9 Landscape floating & mini mode:
+     * 1. User's remembered toggle in HyperPrefs.landscapePackages
+     * 2. Live running task orientation/bounds (catches Roblox/games currently in landscape)
+     * 3. Manifest launch activity screenOrientation (LANDSCAPE / SENSOR_LANDSCAPE / REVERSE / USER)
+     */
+    private fun detectInitialLandscape(target: LaunchTarget): Boolean {
+        if (target !is LaunchTarget.InstalledApp) return false
+        val pkg = target.packageName
+        if (pkg in prefs.landscapePackages) return true
+
+        val liveOrient = runCatching {
+            com.hyperfloat.app.root.PrivilegedBridge.getDisplayService()
+                ?.runShellCommand("__GET_TASK_ORIENTATION__:$pkg")
+                ?.trim()
+        }.getOrNull()
+        if (liveOrient == "2") return true
+        if (liveOrient == "1") return false
+
+        return runCatching {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return@runCatching false
+            val resolved = context.packageManager.resolveActivity(launchIntent, 0) ?: return@runCatching false
+            when (resolved.activityInfo.screenOrientation) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE -> true
+                else -> false
+            }
+        }.getOrDefault(false)
     }
 
     fun launch(target: LaunchTarget) {
@@ -143,9 +189,17 @@ class HyperWindowManager(
             closeWindow(oldest.windowId)
         }
 
+        val initialLandscape = detectInitialLandscape(target)
+
         val contentHost: HyperFloatingWindow.WindowContentHost = when (target) {
             is LaunchTarget.BuiltInApplet -> BuiltInAppletFactory.create(context, target.appletType, prefs.darkChrome)
-            is LaunchTarget.InstalledApp -> VirtualDisplayAppHost(context, target, prefs.darkChrome, prefs.windowDpi)
+            is LaunchTarget.InstalledApp -> VirtualDisplayAppHost(
+                context = context,
+                target = target,
+                darkTheme = prefs.darkChrome,
+                initialDpi = prefs.windowDpi,
+                initialLandscape = initialLandscape
+            )
         }
 
         val window = HyperFloatingWindow(
@@ -156,7 +210,8 @@ class HyperWindowManager(
             dropZoneOverlay = dropZoneOverlay,
             prefs = prefs,
             contentHost = contentHost,
-            callbacks = callbacks
+            callbacks = callbacks,
+            initialLandscape = initialLandscape
         )
 
         val offsetIdx = windows.size

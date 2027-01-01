@@ -100,7 +100,8 @@ data class HyperPrefs(
     val darkChrome: Boolean = true,
     val backendMode: BackendMode = BackendMode.AUTO_ROOT_FIRST,
     val windowDpi: Int = 380,
-    val pinnedPackages: List<String> = emptyList()
+    val pinnedPackages: List<String> = emptyList(),
+    val landscapePackages: Set<String> = emptySet()
 )
 
 class HyperPrefsStore(context: Context) {
@@ -138,6 +139,9 @@ class HyperPrefsStore(context: Context) {
         val pinnedRaw = prefs.getString(KEY_PINNED_PACKAGES, "") ?: ""
         val pinned = pinnedRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
+        val landscapeRaw = prefs.getString(KEY_LANDSCAPE_PACKAGES, "") ?: ""
+        val landscapePkgs = landscapeRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
         return HyperPrefs(
             sidebarEnabled = prefs.getBoolean(KEY_SIDEBAR_ENABLED, true),
             sidebarSide = side,
@@ -154,7 +158,8 @@ class HyperPrefsStore(context: Context) {
             darkChrome = prefs.getBoolean(KEY_DARK_CHROME, true),
             backendMode = backend,
             windowDpi = prefs.getInt(KEY_WINDOW_DPI, 380).coerceIn(260, 460),
-            pinnedPackages = pinned
+            pinnedPackages = pinned,
+            landscapePackages = landscapePkgs
         )
     }
 
@@ -178,6 +183,7 @@ class HyperPrefsStore(context: Context) {
             .putString(KEY_BACKEND_MODE, next.backendMode.name)
             .putInt(KEY_WINDOW_DPI, next.windowDpi.coerceIn(260, 460))
             .putString(KEY_PINNED_PACKAGES, next.pinnedPackages.joinToString(","))
+            .putString(KEY_LANDSCAPE_PACKAGES, next.landscapePackages.joinToString(","))
             .apply()
     }
 
@@ -199,5 +205,6 @@ class HyperPrefsStore(context: Context) {
         private const val KEY_BACKEND_MODE = "backend_mode"
         private const val KEY_WINDOW_DPI = "window_dpi"
         private const val KEY_PINNED_PACKAGES = "pinned_packages"
+        private const val KEY_LANDSCAPE_PACKAGES = "landscape_packages"
     }
 }

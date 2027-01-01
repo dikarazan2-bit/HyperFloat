@@ -44,7 +44,8 @@ class VirtualDisplayAppHost(
     private val context: Context,
     private val target: LaunchTarget.InstalledApp,
     private val darkTheme: Boolean,
-    initialDpi: Int = 380
+    initialDpi: Int = 380,
+    initialLandscape: Boolean = false
 ) : HyperFloatingWindow.WindowContentHost {
 
     private val root = FrameLayout(context)
@@ -58,6 +59,8 @@ class VirtualDisplayAppHost(
     private var destroyed: Boolean = false
     @Volatile
     private var isZReordering: Boolean = false
+    @Volatile
+    private var landscapeMode: Boolean = initialLandscape
 
     private var renderSurface: Surface? = null
     private var surfaceTextureRef: SurfaceTexture? = null
@@ -66,11 +69,11 @@ class VirtualDisplayAppHost(
     private var currentMode: WindowMode = WindowMode.FLOATING
     private var isActivelyResizing: Boolean = false
 
-    // Crisp Full HD 1080p logical canvas (matches HyperOS 2.0 Floating Window: 1080px @ 380dpi ≈ 455dp!)
+    // Crisp Full HD 1080p logical canvas (Portrait 1080x1920 or Landscape 1920x1080 for 16:9 games!)
     @Volatile
-    private var vdWidth = 1080
+    private var vdWidth = if (initialLandscape) 1920 else 1080
     @Volatile
-    private var vdHeight = 1920
+    private var vdHeight = if (initialLandscape) 1080 else 1920
     @Volatile
     private var vdDpi = initialDpi.coerceIn(260, 460)
 
@@ -99,12 +102,19 @@ class VirtualDisplayAppHost(
     private fun computeVirtualResolution(viewW: Int, viewH: Int): Pair<Int, Int> {
         val safeW = viewW.coerceAtLeast(100)
         val safeH = viewH.coerceAtLeast(100)
-        // Always keep VirtualDisplay strictly portrait at native 1080p width so icons/text stay
-        // razor-sharp & properly proportioned (never cramped 360dp / never rotated sideways)
-        val targetW = 1080
-        val aspect = (safeH.toFloat() / safeW.toFloat()).coerceIn(1.45f, 2.15f)
-        val targetH = (((targetW * aspect).roundToInt() / 2) * 2).coerceIn(1560, 2320)
-        return targetW to targetH
+        return if (landscapeMode) {
+            // Crisp Full HD 16:9 landscape canvas (1920x1080) so landscape games like Roblox/MLBB fill 100% with zero vertical black bars
+            val targetW = 1920
+            val aspect = (safeH.toFloat() / safeW.toFloat()).coerceIn(0.46f, 0.68f)
+            val targetH = (((targetW * aspect).roundToInt() / 2) * 2).coerceIn(900, 1280)
+            targetW to targetH
+        } else {
+            // Strictly portrait at native 1080p width so icons/text stay razor-sharp & never rotate sideways
+            val targetW = 1080
+            val aspect = (safeH.toFloat() / safeW.toFloat()).coerceIn(1.45f, 2.15f)
+            val targetH = (((targetW * aspect).roundToInt() / 2) * 2).coerceIn(1560, 2320)
+            targetW to targetH
+        }
     }
 
     private var watchdogWakeRunnable: Runnable? = null
@@ -570,8 +580,9 @@ class VirtualDisplayAppHost(
         isActivelyResizing = false
         if (currentMode != WindowMode.FLOATING) return
         val id = virtualDisplayId
-        if (id >= 0 && widthPx > 220 && heightPx > 220) {
-            val contentH = (heightPx - context.dpInt(44f)).coerceAtLeast(220)
+        val minHeightPx = if (landscapeMode) 110 else 220
+        if (id >= 0 && widthPx > 180 && heightPx > minHeightPx) {
+            val contentH = (heightPx - context.dpInt(44f)).coerceAtLeast(minHeightPx)
             val (newW, newH) = computeVirtualResolution(widthPx, contentH)
             if (abs(newW - vdWidth) >= 48 || abs(newH - vdHeight) >= 48) {
                 vdWidth = newW
@@ -581,6 +592,24 @@ class VirtualDisplayAppHost(
                     runCatching {
                         PrivilegedBridge.getDisplayService()?.resizeVirtualDisplay(id, newW, newH, vdDpi)
                     }
+                }
+            }
+        }
+    }
+
+    override fun onOrientationChanged(landscape: Boolean) {
+        if (landscapeMode == landscape) return
+        landscapeMode = landscape
+        vdWidth = if (landscape) 1920 else 1080
+        vdHeight = if (landscape) 1080 else 1920
+        surfaceTextureRef?.setDefaultBufferSize(vdWidth, vdHeight)
+        val id = virtualDisplayId
+        if (id >= 0 && !destroyed) {
+            val targetW = vdWidth
+            val targetH = vdHeight
+            ipcExecutor.execute {
+                runCatching {
+                    PrivilegedBridge.getDisplayService()?.resizeVirtualDisplay(id, targetW, targetH, vdDpi)
                 }
             }
         }

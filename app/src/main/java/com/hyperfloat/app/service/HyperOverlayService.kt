@@ -79,6 +79,9 @@ class HyperOverlayService : Service() {
         hyperWindowManager.onUserMaximizedPackage = { pkg ->
             gameSessionController.suppressAutoFloat(pkg, 10_000L)
         }
+        hyperWindowManager.onPersistLandscapePackages = { next ->
+            prefsStore.update { it.copy(landscapePackages = next) }
+        }
 
         gameTurboPanel = HyperGameTurboPanel(
             context = this,

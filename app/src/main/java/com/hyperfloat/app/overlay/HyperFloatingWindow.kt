@@ -45,7 +45,8 @@ class HyperFloatingWindow(
     private val dropZoneOverlay: HyperDropZoneOverlay,
     private var prefs: HyperPrefs,
     private val contentHost: WindowContentHost,
-    private val callbacks: Callbacks
+    private val callbacks: Callbacks,
+    initialLandscape: Boolean = false
 ) {
     interface Callbacks {
         fun onRequestFocus(window: HyperFloatingWindow)
@@ -54,6 +55,7 @@ class HyperFloatingWindow(
         fun onRequestSplit(window: HyperFloatingWindow, topHalf: Boolean)
         fun onPickAvailableMiniCorner(window: HyperFloatingWindow, preferred: MiniCorner): MiniCorner
         fun onModeChanged(window: HyperFloatingWindow, mode: WindowMode)
+        fun onOrientationToggled(window: HyperFloatingWindow, isLandscape: Boolean) {}
     }
 
     interface WindowContentHost {
@@ -64,6 +66,7 @@ class HyperFloatingWindow(
         fun onAfterZReorder() {}
         fun onResizeStarted() {}
         fun onResized(widthPx: Int, heightPx: Int) {}
+        fun onOrientationChanged(landscape: Boolean) {}
         fun onDpiChanged(dpi: Int) {}
         fun onModeChanged(mode: WindowMode) {}
         fun onBackPressed() {}
@@ -72,6 +75,9 @@ class HyperFloatingWindow(
     }
 
     var mode: WindowMode = WindowMode.FLOATING
+        private set
+
+    var isLandscapeContent: Boolean = initialLandscape
         private set
 
     var assignedMiniCorner: MiniCorner = MiniCorner.TOP_RIGHT
@@ -465,26 +471,47 @@ class HyperFloatingWindow(
         )
     }
 
+    private fun computeDefaultFloatBounds(sw: Int, sh: Int): Pair<Int, Int> {
+        val isScreenLandscape = sw > sh
+        return if (isLandscapeContent) {
+            if (isScreenLandscape) {
+                val maxW = (sw * 0.56f).toInt().coerceAtLeast(context.dpInt(240f))
+                val defaultW = (sw * 0.50f).toInt().safeCoerceIn(context.dpInt(260f), minOf(context.dpInt(430f), maxW))
+                val maxH = (sh - context.dpInt(28f)).coerceAtLeast(context.dpInt(160f))
+                val defaultH = (defaultW * 9f / 16f + context.dpInt(44f)).toInt().safeCoerceIn(context.dpInt(174f), maxH)
+                defaultW to defaultH
+            } else {
+                val maxW = (sw - context.dpInt(20f)).coerceAtLeast(context.dpInt(240f))
+                val defaultW = (sw * 0.88f).toInt().safeCoerceIn(context.dpInt(276f), minOf(context.dpInt(380f), maxW))
+                val maxH = (sh * 0.45f).toInt().coerceAtLeast(context.dpInt(180f))
+                val defaultH = (defaultW * 9f / 16f + context.dpInt(44f)).toInt().safeCoerceIn(context.dpInt(188f), maxH)
+                defaultW to defaultH
+            }
+        } else {
+            if (isScreenLandscape) {
+                // Sleek portrait-proportioned floating window on top of landscape games (e.g. Mobile Legends)
+                val maxH = (sh - context.dpInt(28f)).coerceAtLeast(context.dpInt(180f))
+                val defaultH = (sh * 0.82f).toInt().safeCoerceIn(context.dpInt(220f), maxH)
+                val maxW = (sw * 0.44f).toInt().coerceAtLeast(context.dpInt(170f))
+                val defaultW = (defaultH * 0.62f).toInt().safeCoerceIn(context.dpInt(175f), maxW)
+                defaultW to defaultH
+            } else {
+                val maxW = (sw - context.dpInt(24f)).coerceAtLeast(context.dpInt(200f))
+                val maxH = (sh - context.dpInt(120f)).coerceAtLeast(context.dpInt(280f))
+                val defaultW = (sw * 0.74f).toInt().safeCoerceIn(context.dpInt(248f), minOf(context.dpInt(360f), maxW))
+                val defaultH = (sh * 0.56f).toInt().safeCoerceIn(context.dpInt(360f), minOf(context.dpInt(580f), maxH))
+                defaultW to defaultH
+            }
+        }
+    }
+
     fun attach(offsetIndex: Int = 0) {
         if (attached) return
         val sw = screenWidth()
         val sh = screenHeight()
         val isLandscape = sw > sh
 
-        val defaultW: Int
-        val defaultH: Int
-        if (isLandscape) {
-            // Sleek portrait-proportioned floating window on top of landscape games (e.g. Mobile Legends)
-            val maxH = (sh - context.dpInt(28f)).coerceAtLeast(context.dpInt(180f))
-            defaultH = (sh * 0.82f).toInt().safeCoerceIn(context.dpInt(220f), maxH)
-            val maxW = (sw * 0.44f).toInt().coerceAtLeast(context.dpInt(170f))
-            defaultW = (defaultH * 0.62f).toInt().safeCoerceIn(context.dpInt(175f), maxW)
-        } else {
-            val maxW = (sw - context.dpInt(24f)).coerceAtLeast(context.dpInt(200f))
-            val maxH = (sh - context.dpInt(120f)).coerceAtLeast(context.dpInt(280f))
-            defaultW = (sw * 0.74f).toInt().safeCoerceIn(context.dpInt(248f), minOf(context.dpInt(360f), maxW))
-            defaultH = (sh * 0.56f).toInt().safeCoerceIn(context.dpInt(360f), minOf(context.dpInt(580f), maxH))
-        }
+        val (defaultW, defaultH) = computeDefaultFloatBounds(sw, sh)
         val offsetPx = offsetIndex * context.dpInt(20f)
         val marginX = context.dpInt(10f)
         val marginTop = if (isLandscape) context.dpInt(14f) else context.dpInt(44f)
@@ -811,12 +838,14 @@ class HyperFloatingWindow(
         var startH = 0
         var shrinkToMiniReady = false
 
-        val minW = context.dpInt(195f)
-        val minH = context.dpInt(210f)
-        val miniSnapThresholdW = context.dpInt(178f)
-
         grabber.setOnTouchListener { _, event ->
             if (mode != WindowMode.FLOATING) return@setOnTouchListener false
+
+            val minW = context.dpInt(if (isLandscapeContent) 215f else 195f)
+            val minH = context.dpInt(if (isLandscapeContent) 148f else 210f)
+            val miniSnapThresholdW = context.dpInt(if (isLandscapeContent) 196f else 178f)
+            val minDragW = context.dpInt(if (isLandscapeContent) 150f else 136f)
+            val minDragH = context.dpInt(if (isLandscapeContent) 106f else 195f)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -841,10 +870,22 @@ class HyperFloatingWindow(
                     val sw = screenWidth()
                     val sh = screenHeight()
 
-                    val isLandscape = sw > sh
-                    val maxW = (sw * if (isLandscape) 0.56f else 0.90f).toInt().coerceAtLeast(context.dpInt(160f))
-                    val maxH = (sh * if (isLandscape) 0.90f else 0.80f).toInt().coerceAtLeast(context.dpInt(200f))
-                    val aspect = (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(1.45f, 1.85f)
+                    val isLandscapeScreen = sw > sh
+                    val maxW = if (isLandscapeContent) {
+                        (sw * if (isLandscapeScreen) 0.72f else 0.94f).toInt().coerceAtLeast(context.dpInt(220f))
+                    } else {
+                        (sw * if (isLandscapeScreen) 0.56f else 0.90f).toInt().coerceAtLeast(context.dpInt(160f))
+                    }
+                    val maxH = if (isLandscapeContent) {
+                        (sh * if (isLandscapeScreen) 0.78f else 0.52f).toInt().coerceAtLeast(context.dpInt(156f))
+                    } else {
+                        (sh * if (isLandscapeScreen) 0.90f else 0.80f).toInt().coerceAtLeast(context.dpInt(200f))
+                    }
+                    val aspect = if (isLandscapeContent) {
+                        (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(0.56f, 0.76f)
+                    } else {
+                        (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(1.45f, 1.85f)
+                    }
 
                     val rawNewW = if (isLeft) startW - dx else startW + dx
                     val rawNewH = startH + dy
@@ -855,11 +896,11 @@ class HyperFloatingWindow(
 
                     val maxScaleByW = maxW.toFloat() / startW.coerceAtLeast(1).toFloat()
                     val maxScaleByH = maxH.toFloat() / startH.coerceAtLeast(1).toFloat()
-                    val minScale = context.dp(136f) / startW.coerceAtLeast(1).toFloat()
+                    val minScale = minDragW.toFloat() / startW.coerceAtLeast(1).toFloat()
                     val clampedScale = unifiedScale.safeCoerceIn(minScale, minOf(maxScaleByW, maxScaleByH))
 
-                    val clampedW = (startW * clampedScale).toInt().safeCoerceIn(context.dpInt(136f), maxW)
-                    val clampedH = (clampedW * aspect).toInt().safeCoerceIn(context.dpInt(195f), maxH)
+                    val clampedW = (startW * clampedScale).toInt().safeCoerceIn(minDragW, maxW)
+                    val clampedH = (clampedW * aspect).toInt().safeCoerceIn(minDragH, maxH)
 
                     layoutParams.width = clampedW
                     layoutParams.height = clampedH
@@ -895,7 +936,11 @@ class HyperFloatingWindow(
                         savedFloatH = startH
                         enterMiniMode(MiniCorner.TOP_RIGHT)
                     } else {
-                        val aspect = (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(1.45f, 1.85f)
+                        val aspect = if (isLandscapeContent) {
+                            (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(0.56f, 0.76f)
+                        } else {
+                            (startH.toFloat() / startW.coerceAtLeast(1).toFloat()).coerceIn(1.45f, 1.85f)
+                        }
                         val finalW = layoutParams.width.coerceAtLeast(minW)
                         val finalH = (finalW * aspect).toInt().coerceAtLeast(minH)
                         savedFloatX = layoutParams.x
@@ -1227,6 +1272,50 @@ class HyperFloatingWindow(
         if (menuVisible) hideActionCapsule() else showActionCapsule()
     }
 
+    fun toggleContentOrientation() {
+        isLandscapeContent = !isLandscapeContent
+        HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.SNAP_CONFIRM)
+        contentHost.onOrientationChanged(isLandscapeContent)
+        callbacks.onOrientationToggled(this, isLandscapeContent)
+
+        val sw = screenWidth()
+        val sh = screenHeight()
+        val isScreenLandscape = sw > sh
+        val (newW, newH) = computeDefaultFloatBounds(sw, sh)
+
+        val marginX = context.dpInt(10f)
+        val marginTop = if (isScreenLandscape) context.dpInt(14f) else context.dpInt(44f)
+        val marginBottom = if (isScreenLandscape) context.dpInt(14f) else context.dpInt(56f)
+
+        val centerX = layoutParams.x + layoutParams.width / 2
+        val centerY = layoutParams.y + layoutParams.height / 2
+        savedFloatW = newW
+        savedFloatH = newH
+        savedFloatX = (centerX - newW / 2).safeCoerceIn(marginX, sw - newW - marginX)
+        savedFloatY = (centerY - newH / 2).safeCoerceIn(marginTop, sh - newH - marginBottom)
+
+        when (mode) {
+            WindowMode.FLOATING -> {
+                boundsSpring.animateTo(
+                    layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
+                    savedFloatX, savedFloatY, savedFloatW, savedFloatH,
+                    preset = prefs.springPreset
+                ) {
+                    contentHost.onResized(savedFloatW, savedFloatH)
+                }
+            }
+            WindowMode.MINI -> {
+                val rect = computeMiniBounds(assignedMiniCorner)
+                boundsSpring.animateTo(
+                    layoutParams.x, layoutParams.y, layoutParams.width, layoutParams.height,
+                    rect.left.toInt(), rect.top.toInt(), rect.width().toInt(), rect.height().toInt(),
+                    preset = prefs.springPreset
+                )
+            }
+            WindowMode.DOCKED_LEFT, WindowMode.DOCKED_RIGHT -> Unit
+        }
+    }
+
     private fun showActionCapsule() {
         if (menuVisible) return
         menuVisible = true
@@ -1237,9 +1326,14 @@ class HyperFloatingWindow(
             context = context,
             darkTheme = prefs.darkChrome,
             showBackButton = contentHost.supportsBackKey,
+            isLandscape = isLandscapeContent,
             onBack = {
                 HyperHaptics.trigger(context, prefs.hapticsEnabled, HyperHaptics.Type.LIGHT_TICK)
                 contentHost.onBackPressed()
+            },
+            onToggleOrientation = {
+                hideActionCapsule()
+                toggleContentOrientation()
             },
             onSplitTop = {
                 hideActionCapsule()
@@ -1301,19 +1395,7 @@ class HyperFloatingWindow(
         val isLandscape = sw > sh
 
         // Re-compute safe floating bounds for the new orientation so nothing goes off-screen
-        val newFloatW: Int
-        val newFloatH: Int
-        if (isLandscape) {
-            val maxH = (sh - context.dpInt(28f)).coerceAtLeast(context.dpInt(180f))
-            newFloatH = (sh * 0.82f).toInt().safeCoerceIn(context.dpInt(220f), maxH)
-            val maxW = (sw * 0.44f).toInt().coerceAtLeast(context.dpInt(170f))
-            newFloatW = (newFloatH * 0.62f).toInt().safeCoerceIn(context.dpInt(175f), maxW)
-        } else {
-            val maxW = (sw - context.dpInt(24f)).coerceAtLeast(context.dpInt(200f))
-            val maxH = (sh - context.dpInt(120f)).coerceAtLeast(context.dpInt(280f))
-            newFloatW = (sw * 0.74f).toInt().safeCoerceIn(context.dpInt(248f), minOf(context.dpInt(360f), maxW))
-            newFloatH = (sh * 0.56f).toInt().safeCoerceIn(context.dpInt(360f), minOf(context.dpInt(580f), maxH))
-        }
+        val (newFloatW, newFloatH) = computeDefaultFloatBounds(sw, sh)
 
         val marginX = context.dpInt(10f)
         val marginTop = if (isLandscape) context.dpInt(14f) else context.dpInt(44f)
@@ -1367,13 +1449,21 @@ class HyperFloatingWindow(
         val sh = screenHeight().toFloat()
         val isLandscapeScreen = sw > sh
 
-        val floatAspect = if (savedFloatW > 0 && savedFloatH > 0) {
-            (savedFloatH.toFloat() / savedFloatW.toFloat()).coerceIn(1.45f, 1.85f)
+        val miniW: Float
+        val miniH: Float
+        if (isLandscapeContent) {
+            // Sleek horizontal 16:9 Mini Game Window (HyperOS 2.0 Landscape Game Mini Window — zero vertical black bars!)
+            miniW = context.dp(if (isLandscapeScreen) 176f else 188f)
+            miniH = (miniW * 9f / 16f).coerceAtLeast(context.dp(96f))
         } else {
-            1.65f
+            val floatAspect = if (savedFloatW > 0 && savedFloatH > 0) {
+                (savedFloatH.toFloat() / savedFloatW.toFloat()).coerceIn(1.45f, 1.85f)
+            } else {
+                1.65f
+            }
+            miniH = context.dp(if (isLandscapeScreen) 148f else 174f)
+            miniW = (miniH / floatAspect).coerceAtLeast(context.dp(82f))
         }
-        val miniH = context.dp(if (isLandscapeScreen) 148f else 174f)
-        val miniW = (miniH / floatAspect).coerceAtLeast(context.dp(82f))
 
         val marginX = context.dp(14f)
         val marginTop = context.dp(if (isLandscapeScreen) 14f else 48f)
